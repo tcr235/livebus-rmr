@@ -155,13 +155,29 @@ export interface BoundingBox {
   maxLon: number;
 }
 
+export interface RouteDirectionInfo {
+  route: Route;
+  directionId: number;
+  directionTag: 'Ida' | 'Volta';
+  tripHeadsign: string;
+  originStopName: string;
+  destinationStopName: string;
+  directionLabel: string;
+  shapeId: string | null;
+  primaryStop: Stop;
+}
+
+export interface RoutePreviewState {
+  direction: RouteDirectionInfo;
+  shape: ShapePoint[];
+  stops: Stop[];
+}
+
 export type SearchResult =
   | {
       kind: 'stop';
       stop: Stop;
     }
-  | {
+  | ({
       kind: 'route';
-      route: Route;
-      primaryStop: Stop;
-    };
+    } & RouteDirectionInfo);

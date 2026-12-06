@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Bus, MapPin, Search, X } from 'lucide-react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Bus, CornerUpRight, MapPin, Search, X } from 'lucide-react-native';
 
 import type { SearchResult } from '@/domain/models/transit';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
@@ -15,6 +15,7 @@ interface SearchBarProps {
   onFocusInput: () => void;
   onClear: () => void;
   onSelectResult: (result: SearchResult) => void;
+  onOpenRoutePlanner?: () => void;
 }
 
 export function SearchBar({
@@ -26,6 +27,7 @@ export function SearchBar({
   onFocusInput,
   onClear,
   onSelectResult,
+  onOpenRoutePlanner,
 }: SearchBarProps) {
   const theme = useTheme();
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -40,7 +42,13 @@ export function SearchBar({
           right: spacing.lg,
           zIndex: 20,
         },
+        topRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.sm,
+        },
         pill: {
+          flex: 1,
           flexDirection: 'row',
           alignItems: 'center',
           minHeight: touchTargetMin,
@@ -64,13 +72,29 @@ export function SearchBar({
           alignItems: 'center',
           justifyContent: 'center',
         },
+        routesBtn: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: touchTargetMin,
+          paddingHorizontal: spacing.md,
+          borderRadius: radii.pill,
+          backgroundColor: theme.accent.primary,
+          gap: spacing.xs,
+          ...elevation.floating,
+        },
+        routesBtnText: {
+          fontSize: typography.sizes.body,
+          fontWeight: '700',
+          color: theme.accent.primaryText,
+        },
         dropdown: {
           marginTop: spacing.xs,
           backgroundColor: theme.surface.card,
           borderRadius: radii.md,
           borderWidth: 1,
           borderColor: theme.surface.border,
-          maxHeight: 280,
+          maxHeight: 340,
           overflow: 'hidden',
           ...elevation.floating,
         },
@@ -83,6 +107,20 @@ export function SearchBar({
           borderBottomWidth: 1,
           borderBottomColor: theme.surface.border,
           gap: spacing.sm,
+        },
+        badgesCol: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.xs,
+        },
+        directionTag: {
+          paddingHorizontal: spacing.sm,
+          paddingVertical: 2,
+          borderRadius: radii.sm,
+        },
+        directionTagText: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '700',
         },
         resultBadge: {
           paddingHorizontal: spacing.sm,
@@ -113,40 +151,58 @@ export function SearchBar({
 
   return (
     <View style={styles.wrapper} pointerEvents="box-none">
-      <View style={styles.pill}>
-        <Search size={20} color={theme.surface.textSecondary} />
-        <TextInput
-          ref={inputRef}
-          testID="search-input"
-          style={styles.input}
-          value={query}
-          onChangeText={onChangeQuery}
-          onFocus={onFocusInput}
-          onSubmitEditing={() => Keyboard.dismiss()}
-          placeholder="Buscar parada, TI ou linha (ex: 2920)"
-          placeholderTextColor={theme.surface.textMuted}
-          returnKeyType="search"
-          autoCorrect={false}
-        />
-        {query.length > 0 ? (
+      <View style={styles.topRow}>
+        <View style={styles.pill}>
+          <Search size={20} color={theme.surface.textSecondary} />
+          <TextInput
+            ref={inputRef}
+            testID="search-input"
+            style={styles.input}
+            value={query}
+            onChangeText={onChangeQuery}
+            onFocus={onFocusInput}
+            onSubmitEditing={() => Keyboard.dismiss()}
+            placeholder="Buscar parada, TI ou linha"
+            placeholderTextColor={theme.surface.textMuted}
+            returnKeyType="search"
+            autoCorrect={false}
+          />
+          {query.length > 0 ? (
+            <Pressable
+              testID="search-clear-button"
+              onPress={() => {
+                inputRef.current?.blur();
+                Keyboard.dismiss();
+                onClear();
+              }}
+              style={styles.clearBtn}
+              accessibilityLabel="Limpar busca"
+            >
+              <X size={18} color={theme.surface.textSecondary} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {onOpenRoutePlanner ? (
           <Pressable
-            testID="search-clear-button"
+            testID="open-route-planner-button"
+            style={styles.routesBtn}
             onPress={() => {
               inputRef.current?.blur();
               Keyboard.dismiss();
-              onClear();
+              onOpenRoutePlanner();
             }}
-            style={styles.clearBtn}
-            accessibilityLabel="Limpar busca"
+            accessibilityLabel="Abrir planejador de rotas"
           >
-            <X size={18} color={theme.surface.textSecondary} />
+            <CornerUpRight size={18} color={theme.accent.primaryText} />
+            <Text style={styles.routesBtnText}>Rotas</Text>
           </Pressable>
         ) : null}
       </View>
 
       {isOpen && results.length > 0 ? (
-        <View style={styles.dropdown} testID="search-results-list">
-          {results.slice(0, 6).map((item, idx) => {
+        <ScrollView style={styles.dropdown} testID="search-results-list" keyboardShouldPersistTaps="handled">
+          {results.slice(0, 8).map((item, idx) => {
             if (item.kind === 'stop') {
               const cat = item.stop.stopCategory;
               const badgeBg =
@@ -190,9 +246,13 @@ export function SearchBar({
               );
             }
 
+            const isInbound = item.directionId === 1;
+            const dirBg = isInbound ? theme.direction.inboundBg : theme.direction.outboundBg;
+            const dirFg = isInbound ? theme.direction.inboundText : theme.direction.outboundText;
+
             return (
               <Pressable
-                key={`route-${item.route.routeId}`}
+                key={`route-${item.route.routeId}-d${item.directionId}`}
                 testID={`search-result-${idx}`}
                 style={styles.resultRow}
                 onPress={() => {
@@ -204,21 +264,31 @@ export function SearchBar({
                 <Bus size={18} color={theme.accent.primary} />
                 <View style={styles.resultTextCol}>
                   <Text style={styles.resultTitle} numberOfLines={1}>
-                    {item.route.routeLongName}
+                    {item.route.routeShortName} · {item.route.routeLongName}
                   </Text>
                   <Text style={styles.resultSub} numberOfLines={1}>
-                    Parada principal: {item.primaryStop.stopName}
+                    Sentido: {item.directionLabel}
                   </Text>
                 </View>
-                <View style={[styles.resultBadge, { backgroundColor: theme.lineBadge.defaultBg }]}>
-                  <Text style={[styles.resultBadgeText, { color: theme.lineBadge.defaultText }]}>
-                    {item.route.routeShortName}
-                  </Text>
+                <View style={styles.badgesCol}>
+                  <View
+                    testID={`search-result-direction-${idx}`}
+                    style={[styles.directionTag, { backgroundColor: dirBg }]}
+                  >
+                    <Text style={[styles.directionTagText, { color: dirFg }]}>
+                      {item.directionTag}
+                    </Text>
+                  </View>
+                  <View style={[styles.resultBadge, { backgroundColor: theme.lineBadge.defaultBg }]}>
+                    <Text style={[styles.resultBadgeText, { color: theme.lineBadge.defaultText }]}>
+                      {item.route.routeShortName}
+                    </Text>
+                  </View>
                 </View>
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
       ) : null}
     </View>
   );

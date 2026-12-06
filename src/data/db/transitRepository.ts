@@ -1,4 +1,5 @@
 import { resolveActiveServiceIds } from '@/domain/gtfs/calendar';
+import { formatDirectionMetadata } from '@/domain/gtfs/directionLabel';
 import { formatSecondsToHHMM, getRecifeServiceContexts } from '@/domain/gtfs/time';
 import type {
   Arrival,
@@ -142,6 +143,10 @@ export class TransitRepository {
 
   constructor(private readonly db: SqliteExecutor) {}
 
+  get executor(): SqliteExecutor {
+    return this.db;
+  }
+
   async resolveEffectiveStopIds(stopId: string): Promise<string[]> {
     const children = await this.db.getAllAsync<{ stop_id: string }>(
       'SELECT stop_id FROM stops WHERE parent_station = ?',
@@ -163,14 +168,45 @@ export class TransitRepository {
     return rows.map(mapStopRow);
   }
 
-  async getStopsInBoundingBox(bbox: BoundingBox): Promise<Stop[]> {
+  async getStopsInBoundingBox(
+    bbox: BoundingBox,
+    options?: { categories?: readonly StopCategory[] }
+  ): Promise<Stop[]> {
+    const categories = options?.categories;
+    if (categories && categories.length === 0) {
+      return [];
+    }
+
+    const params: unknown[] = [bbox.minLat, bbox.maxLat, bbox.minLon, bbox.maxLon];
+    let categoryClause = '';
+    if (categories && categories.length > 0 && categories.length < 3) {
+      categoryClause = `AND stop_category IN (${placeholders(categories.length)})`;
+      params.push(...categories);
+    }
+
     const rows = await this.db.getAllAsync<StopRow>(
       `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, stop_category
        FROM stops
        WHERE stop_lat BETWEEN ? AND ?
          AND stop_lon BETWEEN ? AND ?
+         ${categoryClause}
        ORDER BY CASE stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END, stop_name ASC`,
-      [bbox.minLat, bbox.maxLat, bbox.minLon, bbox.maxLon]
+      params
+    );
+    return rows.map(mapStopRow);
+  }
+
+  async getStopsByIds(stopIds: readonly string[]): Promise<Stop[]> {
+    if (stopIds.length === 0) {
+      return [];
+    }
+    const unique = Array.from(new Set(stopIds));
+    const rows = await this.db.getAllAsync<StopRow>(
+      `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, parent_station, stop_category
+       FROM stops
+       WHERE stop_id IN (${placeholders(unique.length)})
+       ORDER BY CASE stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END, stop_name ASC`,
+      unique
     );
     return rows.map(mapStopRow);
   }
@@ -228,21 +264,89 @@ export class TransitRepository {
 
     const routeResults: SearchResult[] = [];
     for (const r of routeRows) {
-      const primaryRow = await this.db.getFirstAsync<StopRow>(
-        `SELECT s.stop_id, s.stop_code, s.stop_name, s.stop_lat, s.stop_lon, s.location_type, s.parent_station, s.stop_category
-         FROM stop_times st
-         JOIN trips t ON t.trip_id = st.trip_id
-         JOIN stops s ON s.stop_id = st.stop_id
-         WHERE t.route_id = ?
-         ORDER BY CASE s.stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END, st.stop_sequence ASC
-         LIMIT 1`,
+      const dirGroups = await this.db.getAllAsync<{
+        direction_id: number;
+        trip_headsign: string;
+        shape_id: string | null;
+        sample_trip_id: string;
+        cnt: number;
+      }>(
+        `SELECT direction_id, trip_headsign, shape_id, MIN(trip_id) AS sample_trip_id, COUNT(*) AS cnt
+         FROM trips
+         WHERE route_id = ?
+         GROUP BY direction_id, shape_id, trip_headsign
+         ORDER BY direction_id ASC, cnt DESC`,
         [r.route_id]
       );
-      if (primaryRow) {
+
+      // Mantém 1 variante principal por direction_id (0 = Ida, 1 = Volta)
+      const byDirection = new Map<
+        number,
+        {
+          directionId: number;
+          tripHeadsign: string;
+          shapeId: string | null;
+          sampleTripId: string;
+        }
+      >();
+      for (const g of dirGroups) {
+        if (!byDirection.has(g.direction_id)) {
+          byDirection.set(g.direction_id, {
+            directionId: g.direction_id,
+            tripHeadsign: g.trip_headsign,
+            shapeId: g.shape_id,
+            sampleTripId: g.sample_trip_id,
+          });
+        }
+      }
+
+      const directions = Array.from(byDirection.values()).sort(
+        (a, b) => a.directionId - b.directionId
+      );
+
+      for (const dir of directions) {
+        const [firstStop, lastStop] = await Promise.all([
+          this.db.getFirstAsync<StopRow>(
+            `SELECT s.stop_id, s.stop_code, s.stop_name, s.stop_lat, s.stop_lon, s.location_type, s.parent_station, s.stop_category
+             FROM stop_times st
+             JOIN stops s ON s.stop_id = st.stop_id
+             WHERE st.trip_id = ?
+             ORDER BY st.stop_sequence ASC
+             LIMIT 1`,
+            [dir.sampleTripId]
+          ),
+          this.db.getFirstAsync<StopRow>(
+            `SELECT s.stop_id, s.stop_code, s.stop_name, s.stop_lat, s.stop_lon, s.location_type, s.parent_station, s.stop_category
+             FROM stop_times st
+             JOIN stops s ON s.stop_id = st.stop_id
+             WHERE st.trip_id = ?
+             ORDER BY st.stop_sequence DESC
+             LIMIT 1`,
+            [dir.sampleTripId]
+          ),
+        ]);
+
+        if (!firstStop) continue;
+        const otherDir = directions.find((d) => d.directionId !== dir.directionId);
+        const meta = formatDirectionMetadata({
+          directionId: dir.directionId,
+          tripHeadsign: dir.tripHeadsign,
+          originStopName: firstStop.stop_name,
+          destinationStopName: lastStop?.stop_name ?? firstStop.stop_name,
+          otherDirectionHeadsign: otherDir?.tripHeadsign ?? null,
+        });
+
         routeResults.push({
           kind: 'route',
           route: mapRouteRow(r),
-          primaryStop: mapStopRow(primaryRow),
+          directionId: dir.directionId,
+          directionTag: meta.directionTag,
+          tripHeadsign: meta.effectiveHeadsign,
+          originStopName: meta.originName,
+          destinationStopName: meta.destinationName,
+          directionLabel: meta.directionLabel,
+          shapeId: dir.shapeId,
+          primaryStop: mapStopRow(firstStop),
         });
       }
     }
@@ -259,6 +363,54 @@ export class TransitRepository {
     }));
 
     return [...exactRouteMatches, ...stopResults, ...otherRouteMatches].slice(0, limit);
+  }
+
+  async getRouteDirectionGeometry(
+    routeId: string,
+    directionId: number,
+    preferredShapeId?: string | null
+  ): Promise<{ shapeId: string | null; shape: ShapePoint[]; stops: Stop[] }> {
+    const tripRow = await this.db.getFirstAsync<{
+      trip_id: string;
+      shape_id: string | null;
+    }>(
+      `SELECT trip_id, shape_id
+       FROM trips
+       WHERE route_id = ?
+         AND direction_id = ?
+         ${preferredShapeId ? 'AND shape_id = ?' : ''}
+       LIMIT 1`,
+      preferredShapeId ? [routeId, directionId, preferredShapeId] : [routeId, directionId]
+    );
+
+    const fallbackTrip =
+      tripRow ??
+      (await this.db.getFirstAsync<{ trip_id: string; shape_id: string | null }>(
+        'SELECT trip_id, shape_id FROM trips WHERE route_id = ? AND direction_id = ? LIMIT 1',
+        [routeId, directionId]
+      ));
+
+    if (!fallbackTrip) {
+      return { shapeId: null, shape: [], stops: [] };
+    }
+
+    const [shape, stopRows] = await Promise.all([
+      fallbackTrip.shape_id ? this.getShapePoints(fallbackTrip.shape_id) : Promise.resolve([]),
+      this.db.getAllAsync<StopRow>(
+        `SELECT s.stop_id, s.stop_code, s.stop_name, s.stop_lat, s.stop_lon, s.location_type, s.parent_station, s.stop_category
+         FROM stop_times st
+         JOIN stops s ON s.stop_id = st.stop_id
+         WHERE st.trip_id = ?
+         ORDER BY st.stop_sequence ASC`,
+        [fallbackTrip.trip_id]
+      ),
+    ]);
+
+    return {
+      shapeId: fallbackTrip.shape_id,
+      shape,
+      stops: stopRows.map(mapStopRow),
+    };
   }
 
   async getRoutesForStop(stopId: string): Promise<Route[]> {
@@ -317,11 +469,17 @@ export class TransitRepository {
   async getUpcomingArrivalsForStop(
     stopId: string,
     now: Date,
-    options?: { routeIds?: readonly string[]; windowMinutes?: number; limit?: number }
+    options?: {
+      routeIds?: readonly string[];
+      directionId?: number;
+      windowMinutes?: number;
+      limit?: number;
+    }
   ): Promise<Arrival[]> {
     const windowSeconds = (options?.windowMinutes ?? 90) * 60;
     const limit = options?.limit ?? 30;
     const routeIds = options?.routeIds?.filter(Boolean) ?? [];
+    const directionId = options?.directionId;
 
     const effectiveStopIds = await this.resolveEffectiveStopIds(stopId);
     const contexts = getRecifeServiceContexts(now);
@@ -348,6 +506,12 @@ export class TransitRepository {
         params.push(...routeIds);
       }
 
+      let dirClause = '';
+      if (typeof directionId === 'number') {
+        dirClause = 'AND t.direction_id = ?';
+        params.push(directionId);
+      }
+
       const sql = `
         SELECT
           t.trip_id,
@@ -368,6 +532,7 @@ export class TransitRepository {
           AND st.arrival_seconds BETWEEN ? AND ?
           AND t.service_id IN (${placeholders(activeServices.length)})
           ${routeClause}
+          ${dirClause}
         ORDER BY st.arrival_seconds ASC
         LIMIT ?
       `;
@@ -406,7 +571,8 @@ export class TransitRepository {
   async getFullDayScheduleForStopLine(
     stopId: string,
     routeId: string,
-    now: Date
+    now: Date,
+    directionId?: number
   ): Promise<ScheduleEntry[]> {
     const effectiveStopIds = await this.resolveEffectiveStopIds(stopId);
     const contexts = getRecifeServiceContexts(now);
@@ -418,6 +584,13 @@ export class TransitRepository {
 
     if (activeServices.length === 0) {
       return [];
+    }
+
+    const params: unknown[] = [...effectiveStopIds, routeId, ...activeServices];
+    let dirClause = '';
+    if (typeof directionId === 'number') {
+      dirClause = 'AND t.direction_id = ?';
+      params.push(directionId);
     }
 
     const rows = await this.db.getAllAsync<ArrivalRow>(
@@ -439,8 +612,9 @@ export class TransitRepository {
        WHERE st.stop_id IN (${placeholders(effectiveStopIds.length)})
          AND r.route_id = ?
          AND t.service_id IN (${placeholders(activeServices.length)})
+         ${dirClause}
        ORDER BY st.arrival_seconds ASC`,
-      [...effectiveStopIds, routeId, ...activeServices]
+      params
     );
 
     return rows.map((row) => ({
