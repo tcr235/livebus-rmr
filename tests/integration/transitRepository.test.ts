@@ -49,9 +49,29 @@ describe('TransitRepository & FavoritesRepository (SQLite Real)', () => {
     expect(stops.some((s) => s.stopCategory === 'ti' && s.stopName === 'TI Rio Doce')).toBe(true);
     expect(stops.some((s) => s.stopCategory === 'brt')).toBe(true);
     expect(stops.some((s) => s.stopCategory === 'stop')).toBe(true);
+
+    // Zoom < 15: apenas TI/BRT no viewport do Derby (exclui paradas comuns e paradas distantes)
+    const derbyBox = { minLat: -8.062, maxLat: -8.046, minLon: -34.905, maxLon: -34.890 };
+    const tiBrtOnly = await transitRepo.getStopsInBoundingBox(derbyBox, {
+      categories: ['ti', 'brt'],
+    });
+    expect(tiBrtOnly.some((s) => s.stopId === 'BRT_DERBY')).toBe(true);
+    expect(tiBrtOnly.some((s) => s.stopCategory === 'stop')).toBe(false);
+    expect(tiBrtOnly.some((s) => s.stopId === 'TI_RIO_DOCE')).toBe(false);
+
+    // Zoom >= 15: inclui paradas comuns apenas dentro do viewport do Derby
+    const derbyWithRegular = await transitRepo.getStopsInBoundingBox(derbyBox, {
+      categories: ['ti', 'brt', 'stop'],
+    });
+    expect(derbyWithRegular.some((s) => s.stopId === 'STOP_DERBY_PRACA')).toBe(true);
+    expect(derbyWithRegular.some((s) => s.stopId === 'STOP_CASA_CAIADA')).toBe(false);
+
+    // Zoom < 10.5: array vazio sem consultar paradas
+    const zoomOut = await transitRepo.getStopsInBoundingBox(RMR_BBOX, { categories: [] });
+    expect(zoomOut).toEqual([]);
   });
 
-  it('busca paradas e linhas por nome ou número', async () => {
+  it('busca paradas e linhas nos dois sentidos (Ida e Volta) com geometria por sentido', async () => {
     const tiResults = await transitRepo.searchStopsAndRoutes('TI Rio Doce');
     expect(tiResults[0]?.kind).toBe('stop');
     if (tiResults[0]?.kind === 'stop') {
@@ -59,9 +79,27 @@ describe('TransitRepository & FavoritesRepository (SQLite Real)', () => {
     }
 
     const lineResults = await transitRepo.searchStopsAndRoutes('2920');
-    expect(lineResults[0]?.kind).toBe('route');
-    if (lineResults[0]?.kind === 'route') {
-      expect(lineResults[0].route.routeShortName).toBe('2920');
+    const routeDirs = lineResults.filter((r) => r.kind === 'route');
+    expect(routeDirs.length).toBeGreaterThanOrEqual(2);
+    expect(routeDirs.some((r) => r.kind === 'route' && r.directionId === 0 && r.directionTag === 'Ida')).toBe(
+      true
+    );
+    expect(routeDirs.some((r) => r.kind === 'route' && r.directionId === 1 && r.directionTag === 'Volta')).toBe(
+      true
+    );
+
+    const volta = routeDirs.find((r) => r.kind === 'route' && r.directionId === 1);
+    if (volta?.kind === 'route') {
+      expect(volta.directionLabel).toContain('TI CDU');
+      expect(volta.directionLabel).toContain('TI Rio Doce');
+      const geo = await transitRepo.getRouteDirectionGeometry(
+        volta.route.routeId,
+        volta.directionId,
+        volta.shapeId
+      );
+      expect(geo.shape.length).toBeGreaterThan(2);
+      expect(geo.stops[0]?.stopId).toBe('TI_CDU');
+      expect(geo.stops[geo.stops.length - 1]?.stopId).toBe('TI_RIO_DOCE');
     }
   });
 

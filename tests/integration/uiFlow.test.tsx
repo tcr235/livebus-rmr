@@ -11,9 +11,11 @@ import { FavoritesRepository } from '@/data/db/favoritesRepository';
 import { NodeSqliteExecutor } from '@/data/db/nodeSqliteAdapter';
 import { RMR_BBOX } from '@/data/db/schema';
 import { TransitRepository } from '@/data/db/transitRepository';
+import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
+import { useRoutePlannerStore } from '@/store/routePlannerStore';
 
 import { ingestGtfsZipToSqlite } from '../../scripts/gtfs-ingest-lib';
 import { generateSeedZip } from '../../scripts/gtfs-seed-dev';
@@ -29,6 +31,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
   let userExecutor: NodeSqliteExecutor;
   let transitRepo: TransitRepository;
   let favoritesRepo: FavoritesRepository;
+  let offlineGeocoder: HybridGeocodingProvider;
 
   // Segunda-feira 10:15 America/Recife === 13:15Z (horário com várias viagens ativas em curso)
   const fixedNow = () => new Date('2026-12-07T13:15:00.000Z');
@@ -50,6 +53,11 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     userExecutor = new NodeSqliteExecutor(userDbPath);
     transitRepo = new TransitRepository(transitExecutor);
     favoritesRepo = new FavoritesRepository(userExecutor);
+    offlineGeocoder = new HybridGeocodingProvider(transitRepo, {
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
     await favoritesRepo.initUserSchema();
   });
 
@@ -57,6 +65,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     useMapStore.getState().reset();
     useFavoritesStore.getState().reset();
     useFocusTrackingStore.getState().stopTracking();
+    useRoutePlannerStore.getState().reset();
     await userExecutor.execAsync('DELETE FROM user_favorite_stops; DELETE FROM user_favorite_routes;');
   });
 
@@ -169,8 +178,29 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
     });
 
-    const tiBrtSource = await screen.findByTestId('ti-brt-source');
-    await fireEvent.press(tiBrtSource, {
+    const tiBrtInitial = await screen.findByTestId('ti-brt-source');
+    const regularSourceInitial = await screen.findByTestId('regular-stops-source');
+    // Zoom inicial 12 (< 13.5): nenhuma parada, TI ou BRT deve aparecer antes de ampliar
+    expect(tiBrtInitial.props.data.features).toHaveLength(0);
+    expect(regularSourceInitial.props.data.features).toHaveLength(0);
+
+    // Aproxima o zoom para 13.8 no Tacaruna (>= 13.5) -> carrega Estação BRT Tacaruna
+    await fireEvent(screen.getByTestId('maplibre-map'), 'regionDidChange', {
+      nativeEvent: {
+        center: [-34.8712, -8.0372],
+        zoom: 13.8,
+        bounds: [-34.878, -8.043, -34.864, -8.031],
+      },
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('ti-brt-source').props.data.features.length).toBeGreaterThan(0);
+      },
+      { timeout: 2000 }
+    );
+
+    await fireEvent.press(screen.getByTestId('ti-brt-source'), {
       nativeEvent: {
         features: [
           {
@@ -186,6 +216,31 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.getByTestId('stop-sheet-title')).toHaveTextContent('Estação BRT Tacaruna');
     });
     expect(screen.getByTestId('stop-sheet-category-badge')).toHaveTextContent('BRT');
+
+    // Aproxima o zoom para 13.8 no Derby (>= 13.5) e aguarda debounce (~250ms) carregar paradas comuns do viewport
+    await fireEvent(screen.getByTestId('maplibre-map'), 'regionDidChange', {
+      nativeEvent: {
+        center: [-34.8989, -8.0545],
+        zoom: 13.8,
+        bounds: [-34.905, -8.06, -34.892, -8.048],
+      },
+    });
+
+    await waitFor(
+      () => {
+        const updatedRegular = screen.getByTestId('regular-stops-source');
+        expect(updatedRegular.props.data.features.length).toBeGreaterThan(0);
+      },
+      { timeout: 2000 }
+    );
+
+    const loadedIds = (
+      screen.getByTestId('regular-stops-source').props.data.features as {
+        properties: { stopId: string };
+      }[]
+    ).map((f) => f.properties.stopId);
+    expect(loadedIds).toContain('STOP_DERBY_PRACA');
+    expect(loadedIds).not.toContain('STOP_CASA_CAIADA');
 
     const regularStopsSource = await screen.findByTestId('regular-stops-source');
     await fireEvent.press(regularStopsSource, {
@@ -204,5 +259,126 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.getByTestId('stop-sheet-title')).toHaveTextContent('Praça do Derby');
     });
     expect(screen.getByTestId('stop-sheet-category-badge')).toHaveTextContent('Parada');
+  });
+
+  it('lista sentidos Ida e Volta ao buscar linha e abre horários filtrados ao tocar parada da rota', async () => {
+    const screen = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <MainMapScreen
+          transitRepo={transitRepo}
+          favoritesRepo={favoritesRepo}
+          nowProvider={fixedNow}
+        />
+      </SafeAreaProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+    });
+
+    await fireEvent.changeText(screen.getByTestId('search-input'), '2920');
+
+    const dir0 = await screen.findByTestId('search-result-direction-0');
+    const dir1 = await screen.findByTestId('search-result-direction-1');
+    expect(dir0).toHaveTextContent('Ida');
+    expect(dir1).toHaveTextContent('Volta');
+    expect(screen.getByTestId('search-result-1')).toHaveTextContent(/Sentido: TI CDU → TI Rio Doce/);
+
+    // Seleciona Volta (retorno ao terminal)
+    await fireEvent.press(screen.getByTestId('search-result-1'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('route-preview-banner')).toBeTruthy();
+      expect(screen.getByTestId('preview-route-source')).toBeTruthy();
+      expect(screen.getByTestId('preview-route-stops-source')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('preview-route-stops-source'), {
+      nativeEvent: {
+        features: [
+          {
+            type: 'Feature',
+            properties: { stopId: 'STOP_DERBY_PRACA' },
+            geometry: { type: 'Point', coordinates: [-34.8989, -8.0545] },
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stop-sheet-title')).toHaveTextContent('Praça do Derby');
+    });
+
+    const card = await screen.findByTestId('arrival-card-2920');
+    expect(card).toHaveTextContent(/Sentido TI Rio Doce/);
+  });
+
+  it('planeja rota ponto a ponto com filtro de caminhada, badge de integração e mapa multi-trecho', async () => {
+    const screen = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <MainMapScreen
+          transitRepo={transitRepo}
+          favoritesRepo={favoritesRepo}
+          geocodingProvider={offlineGeocoder}
+          nowProvider={fixedNow}
+        />
+      </SafeAreaProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+    });
+
+    await fireEvent.press(screen.getByTestId('open-route-planner-button'));
+    expect(await screen.findByTestId('route-planner-panel')).toBeTruthy();
+
+    // Confirma padrão inicial "Sem limite" (maxWalkKm === null)
+    expect(screen.getByTestId('max-walk-chip-none')).toBeTruthy();
+    expect(useRoutePlannerStore.getState().maxWalkKm).toBeNull();
+
+    // Seleciona origem conhecida ("TI Rio Doce") e destino ("Boa Viagem")
+    await fireEvent.changeText(screen.getByTestId('planner-origin-input'), 'TI Rio Doce');
+    const originSugg = await screen.findByTestId('planner-suggestion-0', {}, { timeout: 2500 });
+    await fireEvent.press(originSugg);
+
+    await fireEvent.changeText(screen.getByTestId('planner-destination-input'), 'Boa Viagem');
+    const destSugg = await screen.findByTestId('planner-suggestion-0', {}, { timeout: 2500 });
+    await fireEvent.press(destSugg);
+
+    // Aguarda cards sugeridos com badge de tarifa/integração
+    const card0 = await screen.findByTestId('itinerary-card-0', {}, { timeout: 4000 });
+    expect(card0).toBeTruthy();
+    const fareBadge0 = screen.getByTestId('itinerary-fare-badge-0');
+    expect(fareBadge0).toHaveTextContent(/passagem/i);
+
+    // Seleciona chip de 2 km, depois toca novamente nele para desmarcar (volta a null / Sem limite)
+    await fireEvent.press(screen.getByTestId('planner-single-fare-toggle'));
+    await fireEvent.press(screen.getByTestId('max-walk-chip-2'));
+    expect(useRoutePlannerStore.getState().maxWalkKm).toBe(2);
+
+    await fireEvent.press(screen.getByTestId('max-walk-chip-2'));
+    expect(useRoutePlannerStore.getState().maxWalkKm).toBeNull();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('itinerary-card-0')).toBeTruthy();
+    });
+
+    // Abre detalhe da rota -> desenha trechos de ônibus no mapa
+    await fireEvent.press(screen.getByTestId('itinerary-card-0'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('itinerary-detail-view')).toBeTruthy();
+      expect(screen.getByTestId('itinerary-bus-source')).toBeTruthy();
+      expect(screen.getByTestId('itinerary-points-source')).toBeTruthy();
+    });
+
+    // Fecha a rota e limpa o mapa
+    await fireEvent.press(screen.getByTestId('itinerary-close-button'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('itinerary-detail-view')).toBeNull();
+      expect(screen.queryByTestId('itinerary-bus-source')).toBeNull();
+      expect(screen.getByTestId('search-input')).toBeTruthy();
+    });
   });
 });

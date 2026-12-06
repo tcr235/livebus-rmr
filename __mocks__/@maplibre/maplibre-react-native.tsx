@@ -12,8 +12,18 @@ interface MockSourceProps extends ViewProps {
   children?: React.ReactNode;
 }
 
-export const Map = ({ children, testID, ...rest }: ViewProps) => (
-  <View testID={testID ?? 'maplibre-map'} {...rest}>
+interface MockMapProps extends ViewProps {
+  onRegionDidChange?: (event: unknown) => void;
+  children?: React.ReactNode;
+}
+
+export const Map = ({ children, testID, onRegionDidChange, ...rest }: MockMapProps) => (
+  <View
+    testID={testID ?? 'maplibre-map'}
+    // @ts-expect-error Prop encaminhada para simular eventos regionDidChange em RNTL
+    onRegionDidChange={onRegionDidChange}
+    {...rest}
+  >
     {children}
   </View>
 );
@@ -38,7 +48,7 @@ Camera.displayName = 'MockCamera';
 export const GeoJSONSource = React.forwardRef(
   ({ id, children, onPress, ...rest }: MockSourceProps, ref: React.Ref<Record<string, unknown>>) => {
     React.useImperativeHandle(ref, () => ({
-      getClusterExpansionZoom: jest.fn(async () => 14.5),
+      getClusterExpansionZoom: jest.fn(async () => 15.2),
       getData: jest.fn(async () => ({ type: 'FeatureCollection', features: [] })),
     }));
     return (

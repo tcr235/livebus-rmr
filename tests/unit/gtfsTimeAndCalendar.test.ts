@@ -112,6 +112,28 @@ describe('GTFS Time, Calendar e Classificação de Paradas', () => {
       expect(active.has('SUNDAY')).toBe(true);
       expect(active.has('SPECIAL_EVENT')).toBe(true);
     });
+
+    it('aplica fallback por dia da semana quando end_date estiver vencido ou cobertura for parcial', () => {
+      // Data muito no futuro (2029) -> nenhum serviço dentro de [20260101, 20261231]
+      const expiredWeekday = resolveActiveServiceIds('20290108', 'monday', calendars, []);
+      expect(expiredWeekday.has('WEEKDAY')).toBe(true);
+      expect(expiredWeekday.has('SUNDAY')).toBe(false);
+
+      const expiredSunday = resolveActiveServiceIds('20290107', 'sunday', calendars, []);
+      expect(expiredSunday.has('SUNDAY')).toBe(true);
+      expect(expiredSunday.has('WEEKDAY')).toBe(false);
+
+      // Cobertura parcial (< 50% dos serviços do dia útil dentro do intervalo)
+      const partialCals: CalendarEntry[] = [
+        { ...calendars[0]!, serviceId: 'WK_OLD', startDate: '20250101', endDate: '20271231' },
+        { ...calendars[0]!, serviceId: 'WK_NEW_1', startDate: '20261101', endDate: '20271231' },
+        { ...calendars[0]!, serviceId: 'WK_NEW_2', startDate: '20261101', endDate: '20271231' },
+      ];
+      const beforeNewStart = resolveActiveServiceIds('20260420', 'monday', partialCals, []);
+      expect(beforeNewStart.has('WK_OLD')).toBe(true);
+      expect(beforeNewStart.has('WK_NEW_1')).toBe(true);
+      expect(beforeNewStart.has('WK_NEW_2')).toBe(true);
+    });
   });
 
   describe('classifyStopCategory', () => {

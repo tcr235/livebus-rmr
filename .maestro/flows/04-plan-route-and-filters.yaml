@@ -1,0 +1,58 @@
+appId: com.busaormr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "open-route-planner-button"
+    timeout: 45000
+- tapOn:
+    id: "open-route-planner-button"
+- extendedWaitUntil:
+    visible:
+      id: "planner-destination-input"
+    timeout: 8000
+- tapOn:
+    id: "planner-origin-input"
+- eraseText: 30
+- inputText: "TI Rio Doce"
+- extendedWaitUntil:
+    visible:
+      id: "planner-suggestion-0"
+    timeout: 8000
+- tapOn:
+    id: "planner-suggestion-0"
+- tapOn:
+    id: "planner-destination-input"
+- inputText: "TI CDU"
+- extendedWaitUntil:
+    visible:
+      id: "planner-suggestion-0"
+    timeout: 8000
+- tapOn:
+    id: "planner-suggestion-0"
+- tapOn:
+    id: "max-walk-chip-2"
+- tapOn:
+    id: "planner-single-fare-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "itinerary-card-0"
+    timeout: 15000
+- assertVisible:
+    id: "itinerary-fare-badge-0"
+- tapOn:
+    id: "itinerary-card-0"
+- extendedWaitUntil:
+    visible:
+      id: "itinerary-detail-view"
+    timeout: 8000
+- tapOn:
+    id: "itinerary-close-button"
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 8000
