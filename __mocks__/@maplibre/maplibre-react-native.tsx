@@ -13,14 +13,25 @@ interface MockSourceProps extends ViewProps {
 }
 
 interface MockMapProps extends ViewProps {
+  onRegionWillChange?: (event: unknown) => void;
+  onRegionIsChanging?: (event: unknown) => void;
   onRegionDidChange?: (event: unknown) => void;
   children?: React.ReactNode;
 }
 
-export const Map = ({ children, testID, onRegionDidChange, ...rest }: MockMapProps) => (
+export const Map = ({
+  children,
+  testID,
+  onRegionWillChange,
+  onRegionIsChanging,
+  onRegionDidChange,
+  ...rest
+}: MockMapProps) => (
   <View
     testID={testID ?? 'maplibre-map'}
-    // @ts-expect-error Prop encaminhada para simular eventos regionDidChange em RNTL
+    // @ts-expect-error Props encaminhadas para simular eventos de câmera em RNTL
+    onRegionWillChange={onRegionWillChange}
+    onRegionIsChanging={onRegionIsChanging}
     onRegionDidChange={onRegionDidChange}
     {...rest}
   >

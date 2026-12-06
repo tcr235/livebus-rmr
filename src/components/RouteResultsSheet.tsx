@@ -1,9 +1,26 @@
-import React, { useMemo } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import BottomSheet, { BottomSheetScrollView } from '@gorhom/bottom-sheet';
-import { ArrowLeft, Bus, Footprints, Navigation, X } from 'lucide-react-native';
+import {
+  ArrowLeft,
+  ArrowRightLeft,
+  Bus,
+  Footprints,
+  Navigation,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react-native';
 
-import type { BusLeg, PlannedItinerary, RouteHighlightTag } from '@/domain/routing/types';
+import {
+  categorizeRoutes,
+  filterCategorizedRoutes,
+  ROUTE_CATEGORY_META,
+  ROUTE_CATEGORY_ORDER,
+  type RouteCategoryFilter,
+  type RouteCategoryKey,
+} from '@/domain/routing/categorizeRoutes';
+import type { BusLeg, PlannedItinerary } from '@/domain/routing/types';
 import { formatWalkDistance } from '@/domain/routing/walking';
 import { radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
@@ -22,12 +39,13 @@ interface RouteResultsSheetProps {
   onCloseRoute: () => void;
 }
 
-const HIGHLIGHT_LABELS: Record<RouteHighlightTag, string> = {
-  fastest: 'Mais rápida',
-  fewest_buses: 'Menos ônibus',
-  direct: 'Direto',
-  single_fare: '1 passagem',
-};
+const FILTER_OPTIONS: { key: RouteCategoryFilter; label: string }[] = [
+  { key: 'all', label: 'Todas' },
+  ...ROUTE_CATEGORY_ORDER.map((key) => ({
+    key,
+    label: ROUTE_CATEGORY_META[key].label,
+  })),
+];
 
 function formatDurationMinutes(seconds: number): string {
   const mins = Math.max(1, Math.round(seconds / 60));
@@ -50,6 +68,20 @@ export function RouteResultsSheet({
   const theme = useTheme();
   const snapPoints = useMemo(() => ['28%', '56%', '88%'], []);
 
+  const itinerariesKey = useMemo(() => itineraries.map((i) => i.id).join('|'), [itineraries]);
+  const [filterState, setFilterState] = useState<{ key: string; filter: RouteCategoryFilter }>({
+    key: '',
+    filter: 'all',
+  });
+  const activeFilter: RouteCategoryFilter =
+    filterState.key === itinerariesKey ? filterState.filter : 'all';
+
+  const categorized = useMemo(() => categorizeRoutes(itineraries), [itineraries]);
+  const filtered = useMemo(
+    () => filterCategorizedRoutes(categorized, activeFilter),
+    [categorized, activeFilter]
+  );
+
   const styles = useMemo(
     () =>
       StyleSheet.create({
@@ -70,10 +102,48 @@ export function RouteResultsSheet({
           paddingBottom: spacing.xl * 2,
           gap: spacing.md,
         },
+        sectionHeaderRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: spacing.sm,
+        },
         sectionTitle: {
           fontSize: typography.sizes.subtitle,
           fontWeight: '800',
           color: theme.surface.textPrimary,
+        },
+        sectionCount: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '700',
+          color: theme.surface.textSecondary,
+          ...typography.tabularNums,
+        },
+        chipsRow: {
+          gap: spacing.xs,
+          paddingVertical: 2,
+        },
+        filterChip: {
+          minHeight: 36,
+          paddingHorizontal: spacing.md,
+          borderRadius: radii.pill,
+          borderWidth: 1,
+          borderColor: theme.surface.border,
+          backgroundColor: theme.surface.subtle,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        filterChipActive: {
+          backgroundColor: theme.accent.primary,
+          borderColor: theme.accent.primary,
+        },
+        filterChipText: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '700',
+          color: theme.surface.textPrimary,
+        },
+        filterChipTextActive: {
+          color: theme.accent.primaryText,
         },
         card: {
           backgroundColor: theme.surface.card,
@@ -82,6 +152,28 @@ export function RouteResultsSheet({
           borderColor: theme.surface.border,
           padding: spacing.md,
           gap: spacing.sm,
+        },
+        highlightedCard: {
+          borderColor: theme.accent.primary,
+          borderWidth: 1.5,
+        },
+        categoryBadgesRow: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: spacing.xs,
+        },
+        categoryBadge: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          paddingHorizontal: spacing.sm,
+          paddingVertical: 3,
+          borderRadius: radii.pill,
+        },
+        categoryBadgeText: {
+          fontSize: 11,
+          fontWeight: '800',
         },
         cardTopRow: {
           flexDirection: 'row',
@@ -144,16 +236,11 @@ export function RouteResultsSheet({
           fontSize: typography.sizes.caption,
           fontWeight: '700',
         },
-        highlightPill: {
-          paddingHorizontal: spacing.sm,
-          paddingVertical: 3,
-          borderRadius: radii.pill,
-          backgroundColor: theme.surface.subtle,
-        },
-        highlightText: {
+        transferMeta: {
           fontSize: typography.sizes.caption,
-          fontWeight: '600',
           color: theme.surface.textSecondary,
+          fontWeight: '600',
+          ...typography.tabularNums,
         },
         emptyBox: {
           backgroundColor: theme.surface.subtle,
@@ -269,9 +356,115 @@ export function RouteResultsSheet({
     return { bg: theme.traffic.moderateSoft, fg: theme.traffic.moderate };
   };
 
+  const getCategoryStyle = (category: RouteCategoryKey) => {
+    switch (category) {
+      case 'fastest':
+        return {
+          bg: theme.accent.primarySoft,
+          fg: theme.accent.primary,
+          Icon: Zap,
+        };
+      case 'least_walking':
+        return {
+          bg: theme.traffic.fluidSoft,
+          fg: theme.traffic.fluid,
+          Icon: Footprints,
+        };
+      case 'cheapest':
+        return {
+          bg: theme.fareBadge.infoSoft,
+          fg: theme.fareBadge.info,
+          Icon: Wallet,
+        };
+      case 'fewest_transfers':
+        return {
+          bg: theme.stopCategory.tiSoft,
+          fg: theme.stopCategory.ti,
+          Icon: ArrowRightLeft,
+        };
+    }
+  };
+
+  const renderItineraryCard = (
+    item: PlannedItinerary,
+    cardIndex: number,
+    categories: readonly RouteCategoryKey[] = []
+  ) => {
+    const fs = getFareStyle(item.fareInfo.badgeTone);
+    const busLegs = item.legs.filter((l): l is BusLeg => l.kind === 'bus');
+    const isHighlighted = categories.length > 0;
+
+    return (
+      <Pressable
+        key={item.id}
+        testID={`itinerary-card-${cardIndex}`}
+        style={[styles.card, isHighlighted && styles.highlightedCard]}
+        onPress={() => onSelectItinerary(item)}
+      >
+        {isHighlighted ? (
+          <View style={styles.categoryBadgesRow}>
+            {categories.map((cat) => {
+              const meta = ROUTE_CATEGORY_META[cat];
+              const { bg, fg, Icon } = getCategoryStyle(cat);
+              return (
+                <View
+                  key={cat}
+                  testID={`category-badge-${cat}`}
+                  style={[styles.categoryBadge, { backgroundColor: bg }]}
+                >
+                  <Icon size={12} color={fg} />
+                  <Text style={[styles.categoryBadgeText, { color: fg }]}>{meta.shortLabel}</Text>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        <View style={styles.cardTopRow}>
+          <View>
+            <Text style={styles.durationText}>{formatDurationMinutes(item.totalDurationSeconds)}</Text>
+            <Text style={styles.timeRangeText}>
+              {item.departureTime} → {item.arrivalTime}
+            </Text>
+          </View>
+
+          <View style={styles.walkSummary}>
+            <Footprints size={14} color={theme.surface.textSecondary} />
+            <Text style={styles.walkText}>{formatWalkDistance(item.totalWalkMeters)} a pé</Text>
+          </View>
+        </View>
+
+        <View style={styles.linesRow}>
+          {busLegs.map((leg, legIdx) => (
+            <React.Fragment key={`${leg.tripId}-${legIdx}`}>
+              <View style={styles.linePill}>
+                <Text style={styles.linePillText}>{leg.routeShortName}</Text>
+              </View>
+              {legIdx < busLegs.length - 1 ? <Text style={styles.timeRangeText}>→</Text> : null}
+            </React.Fragment>
+          ))}
+        </View>
+
+        <View style={styles.badgeRow}>
+          <View
+            testID={`itinerary-fare-badge-${cardIndex}`}
+            style={[styles.fareBadge, { backgroundColor: fs.bg }]}
+          >
+            <Text style={[styles.fareText, { color: fs.fg }]}>{item.fareInfo.badgeLabel}</Text>
+          </View>
+          <Text style={styles.transferMeta}>
+            {item.transfersCount === 0
+              ? 'Direto'
+              : `${item.transfersCount} ${item.transfersCount === 1 ? 'baldeação' : 'baldeações'}`}
+          </Text>
+        </View>
+      </Pressable>
+    );
+  };
+
   return (
     <BottomSheet
-      index={selectedItinerary ? 1 : 1}
+      index={1}
       snapPoints={snapPoints}
       backgroundStyle={styles.sheetBackground}
       handleIndicatorStyle={styles.handleIndicator}
@@ -303,7 +496,7 @@ export function RouteResultsSheet({
             <View style={styles.cardTopRow}>
               <Text style={styles.durationText}>
                 {formatDurationMinutes(selectedItinerary.totalDurationSeconds)} ·{' '}
-                {selectedItinerary.busCount} {selectedItinerary.busCount === 1 ? 'ônibus' : 'ônibus'}
+                {selectedItinerary.busCount} ônibus
               </Text>
               <Text style={styles.walkText}>
                 {formatWalkDistance(selectedItinerary.totalWalkMeters)} a pé
@@ -381,72 +574,60 @@ export function RouteResultsSheet({
             ) : null}
           </View>
         ) : (
-          <View style={{ gap: spacing.sm }}>
+          <View style={{ gap: spacing.md }}>
             {itineraries[0]?.scheduleNotice ? (
               <View style={styles.noticeBanner} testID="planner-next-shift-banner">
                 <Text style={styles.noticeBannerText}>{itineraries[0].scheduleNotice}</Text>
               </View>
             ) : null}
-            <Text style={styles.sectionTitle}>Rotas sugeridas ({itineraries.length})</Text>
-            {itineraries.map((item, idx) => {
-              const fs = getFareStyle(item.fareInfo.badgeTone);
-              const busLegs = item.legs.filter((l): l is BusLeg => l.kind === 'bus');
-              return (
-                <Pressable
-                  key={item.id}
-                  testID={`itinerary-card-${idx}`}
-                  style={styles.card}
-                  onPress={() => onSelectItinerary(item)}
-                >
-                  <View style={styles.cardTopRow}>
-                    <View>
-                      <Text style={styles.durationText}>
-                        {formatDurationMinutes(item.totalDurationSeconds)}
-                      </Text>
-                      <Text style={styles.timeRangeText}>
-                        {item.departureTime} → {item.arrivalTime}
-                      </Text>
-                    </View>
 
-                    <View style={styles.walkSummary}>
-                      <Footprints size={14} color={theme.surface.textSecondary} />
-                      <Text style={styles.walkText}>
-                        {formatWalkDistance(item.totalWalkMeters)} a pé
-                      </Text>
-                    </View>
-                  </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipsRow}
+            >
+              {FILTER_OPTIONS.map((opt) => {
+                const selected = activeFilter === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    testID={`category-filter-${opt.key}`}
+                    style={[styles.filterChip, selected && styles.filterChipActive]}
+                    onPress={() => setFilterState({ key: itinerariesKey, filter: opt.key })}
+                  >
+                    <Text style={[styles.filterChipText, selected && styles.filterChipTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
 
-                  <View style={styles.linesRow}>
-                    {busLegs.map((leg, legIdx) => (
-                      <React.Fragment key={`${leg.tripId}-${legIdx}`}>
-                        <View style={styles.linePill}>
-                          <Text style={styles.linePillText}>{leg.routeShortName}</Text>
-                        </View>
-                        {legIdx < busLegs.length - 1 ? (
-                          <Text style={styles.timeRangeText}>→</Text>
-                        ) : null}
-                      </React.Fragment>
-                    ))}
-                  </View>
+            <View style={{ gap: spacing.sm }} testID="highlighted-routes-section">
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.sectionTitle}>
+                  {activeFilter === 'all'
+                    ? 'Melhores opções por categoria'
+                    : ROUTE_CATEGORY_META[activeFilter].label}
+                </Text>
+                <Text style={styles.sectionCount}>
+                  {filtered.highlighted.length + filtered.remaining.length} opções
+                </Text>
+              </View>
 
-                  <View style={styles.badgeRow}>
-                    <View
-                      testID={`itinerary-fare-badge-${idx}`}
-                      style={[styles.fareBadge, { backgroundColor: fs.bg }]}
-                    >
-                      <Text style={[styles.fareText, { color: fs.fg }]}>
-                        {item.fareInfo.badgeLabel}
-                      </Text>
-                    </View>
-                    {item.highlights.slice(0, 2).map((tag) => (
-                      <View key={tag} style={styles.highlightPill}>
-                        <Text style={styles.highlightText}>{HIGHLIGHT_LABELS[tag]}</Text>
-                      </View>
-                    ))}
-                  </View>
-                </Pressable>
-              );
-            })}
+              {filtered.highlighted.map((card, idx) =>
+                renderItineraryCard(card.itinerary, idx, card.categories)
+              )}
+            </View>
+
+            {filtered.remaining.length > 0 ? (
+              <View style={{ gap: spacing.sm }} testID="remaining-routes-section">
+                <Text style={styles.sectionTitle}>Outras opções</Text>
+                {filtered.remaining.map((item, remIdx) =>
+                  renderItineraryCard(item, filtered.highlighted.length + remIdx)
+                )}
+              </View>
+            ) : null}
           </View>
         )}
       </BottomSheetScrollView>

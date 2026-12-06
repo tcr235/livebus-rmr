@@ -225,7 +225,7 @@ export function discoverTopologyChains(params: {
   maxChains?: number;
 }): TopologyCandidateChain[] {
   const { network, originAccessStops, destAccessStops, maxWalkMeters, maxTransfers } = params;
-  const maxChains = params.maxChains ?? 24;
+  const maxChains = params.maxChains ?? 28;
   if (originAccessStops.length === 0 || destAccessStops.length === 0) {
     return [];
   }
@@ -521,7 +521,52 @@ export function discoverTopologyChains(params: {
     }
   }
 
-  return Array.from(bestBySignature.values())
-    .sort((a, b) => a.estimatedScore - b.estimatedScore)
-    .slice(0, maxChains);
+  const allChains = Array.from(bestBySignature.values());
+  if (allChains.length <= maxChains) {
+    return allChains.sort((a, b) => a.estimatedScore - b.estimatedScore);
+  }
+
+  const selected = new Map<string, TopologyCandidateChain>();
+  const addTop = (ordered: TopologyCandidateChain[], limit: number) => {
+    let added = 0;
+    for (const ch of ordered) {
+      if (selected.size >= maxChains || added >= limit) break;
+      if (!selected.has(ch.signature)) {
+        selected.set(ch.signature, ch);
+        added += 1;
+      }
+    }
+  };
+
+  const byScore = [...allChains].sort((a, b) => a.estimatedScore - b.estimatedScore);
+  const byWalk = [...allChains].sort((a, b) =>
+    a.totalWalkMeters !== b.totalWalkMeters
+      ? a.totalWalkMeters - b.totalWalkMeters
+      : a.estimatedDurationSeconds - b.estimatedDurationSeconds
+  );
+  const byTransfers = [...allChains].sort((a, b) =>
+    a.legs.length !== b.legs.length
+      ? a.legs.length - b.legs.length
+      : a.estimatedDurationSeconds - b.estimatedDurationSeconds
+  );
+  const isSingleFareEstimate = (ch: TopologyCandidateChain) =>
+    ch.legs.length === 1 ||
+    ch.transfers.every((t) => t.isInsideTi) ||
+    ch.estimatedDurationSeconds <= 7200;
+  const byEconomical = [...allChains].sort((a, b) => {
+    const aSingle = isSingleFareEstimate(a) ? 0 : 1;
+    const bSingle = isSingleFareEstimate(b) ? 0 : 1;
+    if (aSingle !== bSingle) return aSingle - bSingle;
+    if (a.legs.length !== b.legs.length) return a.legs.length - b.legs.length;
+    return a.estimatedDurationSeconds - b.estimatedDurationSeconds;
+  });
+
+  // Preserva diversidade Pareto (score equilibrado, menor caminhada, menos baldeações e economia)
+  addTop(byScore, 10);
+  addTop(byWalk, 6);
+  addTop(byTransfers, 6);
+  addTop(byEconomical, 6);
+  addTop(byScore, maxChains);
+
+  return Array.from(selected.values()).sort((a, b) => a.estimatedScore - b.estimatedScore);
 }

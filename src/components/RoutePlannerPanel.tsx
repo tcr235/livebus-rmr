@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Crosshair, Footprints, MapPin, Navigation, TicketCheck, X } from 'lucide-react-native';
+import { Crosshair, Footprints, Info, MapPin, Navigation, TicketCheck, X } from 'lucide-react-native';
 
 import type { GeocodingPlace } from '@/data/geocoding/types';
 import type { RouteEndpoint } from '@/domain/routing/types';
@@ -22,6 +22,7 @@ interface RoutePlannerPanelProps {
   onChangeDestinationText: (text: string) => void;
   onFocusField: (field: 'origin' | 'destination') => void;
   onSelectSuggestion: (place: GeocodingPlace) => void;
+  onPickOnMap: (field: 'origin' | 'destination') => void;
   onUseCurrentLocation: () => void;
   onSelectMaxWalkKm: (km: number | null) => void;
   onToggleOnlySingleFare: () => void;
@@ -44,6 +45,7 @@ export function RoutePlannerPanel({
   onChangeDestinationText,
   onFocusField,
   onSelectSuggestion,
+  onPickOnMap,
   onUseCurrentLocation,
   onSelectMaxWalkKm,
   onToggleOnlySingleFare,
@@ -112,9 +114,10 @@ export function RoutePlannerPanel({
           color: theme.surface.textPrimary,
           paddingVertical: spacing.xs + 2,
         },
-        gpsBtn: {
-          minWidth: 36,
-          minHeight: 36,
+        rowActionBtn: {
+          minWidth: 38,
+          minHeight: 38,
+          borderRadius: radii.sm,
           alignItems: 'center',
           justifyContent: 'center',
         },
@@ -186,7 +189,7 @@ export function RoutePlannerPanel({
           borderRadius: radii.md,
           borderWidth: 1,
           borderColor: theme.surface.border,
-          maxHeight: 240,
+          maxHeight: 260,
           overflow: 'hidden',
           ...elevation.floating,
         },
@@ -200,23 +203,56 @@ export function RoutePlannerPanel({
           borderBottomColor: theme.surface.border,
           gap: spacing.sm,
         },
+        mapOptionRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          minHeight: touchTargetMin,
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.xs + 2,
+          borderBottomWidth: 1,
+          borderBottomColor: theme.surface.border,
+          backgroundColor: theme.accent.primarySoft,
+          gap: spacing.sm,
+        },
         suggestionTextCol: {
           flex: 1,
+          gap: 2,
         },
         suggestionLabel: {
           fontSize: typography.sizes.body,
           fontWeight: '600',
           color: theme.surface.textPrimary,
         },
+        mapOptionLabel: {
+          fontSize: typography.sizes.body,
+          fontWeight: '700',
+          color: theme.accent.primary,
+        },
         suggestionSub: {
           fontSize: typography.sizes.caption,
           color: theme.surface.textSecondary,
+        },
+        approxBadge: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          alignSelf: 'flex-start',
+          gap: 4,
+          backgroundColor: theme.traffic.moderateSoft,
+          paddingHorizontal: spacing.xs + 2,
+          paddingVertical: 2,
+          borderRadius: radii.sm,
+          marginTop: 2,
+        },
+        approxBadgeText: {
+          fontSize: 11,
+          fontWeight: '700',
+          color: theme.traffic.moderate,
         },
       }),
     [onlySingleFare, theme, topInset]
   );
 
-  const showSuggestions = !dropdownDismissed && activeField !== null && suggestions.length > 0;
+  const showSuggestions = !dropdownDismissed && activeField !== null;
 
   return (
     <View style={styles.wrapper} pointerEvents="box-none" testID="route-planner-panel">
@@ -253,12 +289,13 @@ export function RoutePlannerPanel({
               setDropdownDismissed(false);
               onFocusField('origin');
             }}
-            placeholder="Origem (ex.: Sua localização)"
+            placeholder="Origem (rua com nº, parada ou TI)"
             placeholderTextColor={theme.surface.textMuted}
           />
           <Pressable
             testID="planner-use-gps-button"
-            style={styles.gpsBtn}
+            style={styles.rowActionBtn}
+            hitSlop={6}
             onPress={() => {
               Keyboard.dismiss();
               setDropdownDismissed(true);
@@ -267,6 +304,19 @@ export function RoutePlannerPanel({
             accessibilityLabel="Usar localização atual"
           >
             <Crosshair size={16} color={theme.accent.primary} />
+          </Pressable>
+          <Pressable
+            testID="planner-pick-origin-map-button"
+            style={styles.rowActionBtn}
+            hitSlop={6}
+            onPress={() => {
+              Keyboard.dismiss();
+              setDropdownDismissed(true);
+              onPickOnMap('origin');
+            }}
+            accessibilityLabel="Escolher origem no mapa"
+          >
+            <MapPin size={16} color={theme.traffic.fluid} />
           </Pressable>
         </View>
 
@@ -284,10 +334,23 @@ export function RoutePlannerPanel({
               setDropdownDismissed(false);
               onFocusField('destination');
             }}
-            placeholder="Destino (rua, bairro, parada ou TI)"
+            placeholder="Destino (rua com nº, bairro ou TI)"
             placeholderTextColor={theme.surface.textMuted}
             returnKeyType="search"
           />
+          <Pressable
+            testID="planner-pick-destination-map-button"
+            style={styles.rowActionBtn}
+            hitSlop={6}
+            onPress={() => {
+              Keyboard.dismiss();
+              setDropdownDismissed(true);
+              onPickOnMap('destination');
+            }}
+            accessibilityLabel="Escolher destino no mapa"
+          >
+            <MapPin size={16} color={theme.accent.primary} />
+          </Pressable>
         </View>
 
         <View style={styles.filterSection}>
@@ -344,6 +407,28 @@ export function RoutePlannerPanel({
           testID="planner-suggestions-list"
           keyboardShouldPersistTaps="handled"
         >
+          <Pressable
+            testID="planner-pick-from-map-option"
+            style={styles.mapOptionRow}
+            onPress={() => {
+              Keyboard.dismiss();
+              setDropdownDismissed(true);
+              if (activeField) {
+                onPickOnMap(activeField);
+              }
+            }}
+          >
+            <MapPin size={16} color={theme.accent.primary} />
+            <View style={styles.suggestionTextCol}>
+              <Text style={styles.mapOptionLabel} numberOfLines={1}>
+                Escolher no mapa
+              </Text>
+              <Text style={styles.suggestionSub} numberOfLines={1}>
+                Mover o pino até o ponto exato
+              </Text>
+            </View>
+          </Pressable>
+
           {suggestions.map((place, idx) => (
             <Pressable
               key={place.id}
@@ -368,6 +453,12 @@ export function RoutePlannerPanel({
                 <Text style={styles.suggestionSub} numberOfLines={1}>
                   {place.subtitle}
                 </Text>
+                {place.isApproximateNumber ? (
+                  <View style={styles.approxBadge} testID={`planner-suggestion-approx-${idx}`}>
+                    <Info size={12} color={theme.traffic.moderate} />
+                    <Text style={styles.approxBadgeText}>Número aproximado na via</Text>
+                  </View>
+                ) : null}
               </View>
             </Pressable>
           ))}

@@ -9,10 +9,13 @@ import type {
 
 export const WALK_DISTANCE_OPTIONS_KM = [0.5, 1, 1.5, 2, 3] as const;
 
+export type RoutePickerField = 'origin' | 'destination';
+
 export interface RoutePlannerState {
   isOpen: boolean;
   origin: RouteEndpoint | null;
   destination: RouteEndpoint | null;
+  pickingField: RoutePickerField | null;
   maxWalkKm: number | null;
   onlySingleFare: boolean;
   itineraries: PlannedItinerary[];
@@ -26,6 +29,9 @@ export interface RoutePlannerState {
   closePlanner: () => void;
   setOrigin: (origin: RouteEndpoint) => void;
   setDestination: (destination: RouteEndpoint | null) => void;
+  startPickingOnMap: (field: RoutePickerField) => void;
+  cancelPickingOnMap: () => void;
+  confirmPickedPoint: (endpoint: RouteEndpoint) => void;
   setMaxWalkKm: (km: number | null) => void;
   toggleOnlySingleFare: () => void;
   selectItinerary: (itinerary: PlannedItinerary | null) => void;
@@ -37,6 +43,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
   isOpen: false,
   origin: null,
   destination: null,
+  pickingField: null,
   maxWalkKm: null,
   onlySingleFare: false,
   itineraries: [],
@@ -50,12 +57,14 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
     set((state) => ({
       isOpen: true,
       origin: state.origin ?? defaultOrigin,
+      pickingField: null,
       error: null,
     })),
 
   closePlanner: () =>
     set((state) => ({
       isOpen: false,
+      pickingField: null,
       selectedItinerary: null,
       itineraries: [],
       destination: null,
@@ -73,6 +82,33 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
       selectedItinerary: null,
       itineraries: destination ? get().itineraries : [],
       hasSearched: destination ? get().hasSearched : false,
+    }),
+
+  startPickingOnMap: (field) =>
+    set({
+      pickingField: field,
+      selectedItinerary: null,
+    }),
+
+  cancelPickingOnMap: () => set({ pickingField: null }),
+
+  confirmPickedPoint: (endpoint) =>
+    set((state) => {
+      if (state.pickingField === 'origin') {
+        return {
+          origin: endpoint,
+          pickingField: null,
+          selectedItinerary: null,
+        };
+      }
+      if (state.pickingField === 'destination') {
+        return {
+          destination: endpoint,
+          pickingField: null,
+          selectedItinerary: null,
+        };
+      }
+      return { pickingField: null };
     }),
 
   setMaxWalkKm: (km) => set({ maxWalkKm: km, selectedItinerary: null }),
@@ -100,7 +136,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
           maxWalkKm,
           onlySingleFare,
           maxTransfers: 2,
-          maxResults: 5,
+          maxResults: 10,
         },
         dataSource
       );
@@ -131,6 +167,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
       isOpen: false,
       origin: null,
       destination: null,
+      pickingField: null,
       maxWalkKm: null,
       onlySingleFare: false,
       itineraries: [],

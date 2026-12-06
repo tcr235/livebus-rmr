@@ -1,0 +1,62 @@
+appId: com.busaormr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "open-route-planner-button"
+    timeout: 45000
+- tapOn:
+    id: "open-route-planner-button"
+- extendedWaitUntil:
+    visible:
+      id: "planner-pick-origin-map-button"
+    timeout: 8000
+- tapOn:
+    id: "planner-pick-origin-map-button"
+- extendedWaitUntil:
+    visible:
+      id: "map-pin-picker-overlay"
+    timeout: 8000
+- assertVisible:
+    id: "map-pin-confirm-button"
+- tapOn:
+    id: "map-pin-confirm-button"
+- extendedWaitUntil:
+    visible:
+      id: "planner-destination-input"
+    timeout: 8000
+- tapOn:
+    id: "planner-destination-input"
+- inputText: "TI CDU"
+- extendedWaitUntil:
+    visible:
+      id: "planner-suggestion-0"
+    timeout: 8000
+- tapOn:
+    id: "planner-suggestion-0"
+- extendedWaitUntil:
+    visible:
+      id: "category-filter-all"
+    timeout: 15000
+- assertVisible:
+    id: "category-filter-fastest"
+- assertVisible:
+    id: "highlighted-routes-section"
+- assertVisible:
+    id: "itinerary-card-0"
+- tapOn:
+    id: "category-filter-fastest"
+- assertVisible:
+    id: "itinerary-card-0"
+- tapOn:
+    id: "category-filter-all"
+- tapOn:
+    id: "planner-close-button"
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 8000

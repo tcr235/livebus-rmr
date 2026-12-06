@@ -5,7 +5,7 @@ Aplicativo Android (distribuição direta via APK) para visualização de parada
 ## Funcionalidades Principais
 - **Mapa vetorial edge-to-edge (MapLibre + OpenFreeMap Liberty) com carregamento espacial por viewport:** paradas, Terminais Integrados (`TI`) e estações `BRT` carregados sob demanda do SQLite local usando o índice geográfico (`idx_stops_geo`) com margem de 15% e debounce de 250ms na câmera, visíveis de forma unificada a partir de `zoom >= 13.5` com clustering leve nas paradas comuns até `14.0` (abaixo de `13.5` o GeoJSON permanece vazio).
 - **Busca bidirecional (Ida e Volta) e acesso rápido na zona do polegar:** pesquisa por nome/código de parada, TI, BRT ou número/nome da linha exibindo separadamente os dois sentidos (`Ida` e `Volta` com origem → destino), com visualização da polilinha e paradas da direção escolhida no mapa, além de botões flutuantes de GPS e Favoritos.
-- **Planejador de Rotas ponto a ponto ("Rotas" / Pattern-Guided RAPTOR local):** calcula até 5 rotas combinadas (até 2 baldeações / 3 ônibus, com transferências em TI e a pé até 450 m entre paradas próximas) a partir da localização atual (GPS) ou ponto selecionado até endereços/POIs (via Photon/Nominatim OpenStreetMap + paradas locais offline no SQLite). Inclui filtro de caminhada máxima total com padrão `Sem limite` (ou chips opcionais `0,5 km` a `3 km` desmarcáveis), fallback automático de calendário/próximo turno, toggle `"Apenas 1 passagem (com integração)"`, badges transparentes da tarifa RMR (`Direto`, `Integração física (TI)`, `Integração temporal (VEM)` e `Sem integração`) e desenho multi-trecho no mapa.
+- **Planejador de Rotas ponto a ponto ("Rotas" / Pattern-Guided RAPTOR local):** calcula até 10 rotas combinadas Pareto-diversas (até 2 baldeações / 3 ônibus, com transferências em TI e a pé até 450 m entre paradas próximas), organizadas em **`Melhores opções por categoria`** (`Mais rápida`, `Menos caminhada`, `Mais econômica`, `Menos baldeações` sem repetir cards) + **`Outras opções`** e chips rápidos por categoria. Suporta busca de endereços com **número predial** (com fallback automático para **`Número aproximado na via`**), **seleção precisa por pino no mapa** (`Escolher no mapa` + geocodificação reversa Photon/Nominatim com fallback offline SQLite) e filtro de caminhada com padrão `Sem limite`.
 - **Bottom Sheet de paradas (`@gorhom/bottom-sheet`):** pontos de encaixe `20% / 52% / 88%`, próximas chegadas no fuso `America/Recife` (incluindo viagens da madrugada `>= 24:00:00`), chips de filtro de linhas, filtro `Apenas favoritas` persistido em SQLite e toggle de grade completa do dia.
 - **Modo Foco sob demanda:** nenhum ônibus é exibido no mapa por padrão. Ao tocar em *Acompanhar ônibus*, apenas a polilinha (`shapes.txt`) da linha/sentido selecionado e até 2 veículos próximos são exibidos, junto a um HUD compacto com ETA, distância na rota, nível de trânsito, selo transparente da fonte (`Estimado · Tabela + Trânsito`, `Estimado · Tabela` ou `Tempo Real`) e botão direto `Sair`.
 
@@ -56,6 +56,7 @@ Os fluxos E2E estão em `.maestro/flows/`:
 2. `02-filter-and-favorite-line.yaml`
 3. `03-focus-bus-tracking.yaml`
 4. `04-plan-route-and-filters.yaml`
+5. `05-pinpoint-and-categories.yaml`
 
 Para executar em um aparelho Android conectado via USB (ou emulador ativo) com build instalada (`com.busaormr.app`):
 ```bash

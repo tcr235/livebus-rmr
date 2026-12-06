@@ -56,6 +56,8 @@ interface MapCanvasProps {
   onSelectStop: (stop: Stop) => void;
   onSelectRoutePreviewStop?: (stop: Stop) => void;
   onViewportChange?: (bbox: BoundingBox, zoom: number) => void;
+  onMapDragStart?: () => void;
+  onRegionCenterChange?: (center: { lat: number; lon: number }) => void;
 }
 
 function MapCanvasInner({
@@ -73,6 +75,8 @@ function MapCanvasInner({
   onSelectStop,
   onSelectRoutePreviewStop,
   onViewportChange,
+  onMapDragStart,
+  onRegionCenterChange,
 }: MapCanvasProps) {
   const theme = useTheme();
   const cameraRef = useRef<CameraRef>(null);
@@ -106,10 +110,35 @@ function MapCanvasInner({
     }
   }, [cameraTarget]);
 
+  const handleRegionWillChange = useCallback(
+    (event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
+      if (!onMapDragStart) return;
+      const evt = (event?.nativeEvent ?? event) as Partial<ViewStateChangeEvent> | undefined;
+      if (evt?.userInteraction === false) {
+        return;
+      }
+      onMapDragStart();
+    },
+    [onMapDragStart]
+  );
+
   const handleRegionDidChange = useCallback(
     (event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
-      if (!onViewportChange) return;
       const evt = (event?.nativeEvent ?? event) as Partial<ViewStateChangeEvent> | undefined;
+      const center = evt?.center;
+      if (
+        onRegionCenterChange &&
+        Array.isArray(center) &&
+        center.length >= 2 &&
+        typeof center[0] === 'number' &&
+        typeof center[1] === 'number' &&
+        Number.isFinite(center[0]) &&
+        Number.isFinite(center[1])
+      ) {
+        onRegionCenterChange({ lat: center[1], lon: center[0] });
+      }
+
+      if (!onViewportChange) return;
       const bounds = evt?.bounds;
       const zoom = evt?.zoom;
       if (!bounds || bounds.length < 4 || typeof zoom !== 'number' || !Number.isFinite(zoom)) {
@@ -124,7 +153,7 @@ function MapCanvasInner({
         onViewportChange(bbox, zoom);
       }, VIEWPORT_DEBOUNCE_MS);
     },
-    [onViewportChange]
+    [onRegionCenterChange, onViewportChange]
   );
 
   const stopLookup = useMemo(() => {
@@ -335,6 +364,7 @@ function MapCanvasInner({
         mapStyle={OPENFREEMAP_LIBERTY_STYLE}
         attribution
         compass={false}
+        onRegionWillChange={handleRegionWillChange}
         onRegionDidChange={handleRegionDidChange}
       >
         <Camera

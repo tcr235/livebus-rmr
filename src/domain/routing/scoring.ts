@@ -35,7 +35,7 @@ export function rankAndDeduplicateItineraries(
   candidates: readonly PlannedItinerary[],
   options: { onlySingleFare?: boolean; maxResults?: number } = {}
 ): PlannedItinerary[] {
-  const maxResults = options.maxResults ?? 5;
+  const maxResults = options.maxResults ?? 10;
   const filtered = options.onlySingleFare
     ? candidates.filter((c) => c.fareInfo.isSingleFare)
     : [...candidates];
@@ -54,7 +54,7 @@ export function rankAndDeduplicateItineraries(
     return a.totalWalkMeters - b.totalWalkMeters;
   });
 
-  const deduplicated: PlannedItinerary[] = [];
+  const uniquePool: PlannedItinerary[] = [];
   const seenSignatures = new Set<string>();
   for (const item of sorted) {
     const sig = routeChainSignature(item);
@@ -62,14 +62,68 @@ export function rankAndDeduplicateItineraries(
       continue;
     }
     seenSignatures.add(sig);
-    deduplicated.push({ ...item, highlights: [] });
-    if (deduplicated.length >= maxResults) {
-      break;
-    }
+    uniquePool.push({ ...item, highlights: [] });
   }
 
-  if (deduplicated.length === 0) {
+  if (uniquePool.length === 0) {
     return [];
+  }
+
+  let deduplicated: PlannedItinerary[];
+  if (uniquePool.length <= maxResults) {
+    deduplicated = uniquePool;
+  } else {
+    // Preserva vencedores Pareto (mais rápida, menos caminhada, mais econômica, menos baldeações)
+    const selectedById = new Map<string, PlannedItinerary>();
+    const pickBest = (cmp: (a: PlannedItinerary, b: PlannedItinerary) => number) => {
+      let best = uniquePool[0]!;
+      for (let i = 1; i < uniquePool.length; i += 1) {
+        if (cmp(uniquePool[i]!, best) < 0) {
+          best = uniquePool[i]!;
+        }
+      }
+      if (selectedById.size < maxResults) {
+        selectedById.set(best.id, best);
+      }
+    };
+
+    pickBest((a, b) =>
+      a.totalDurationSeconds !== b.totalDurationSeconds
+        ? a.totalDurationSeconds - b.totalDurationSeconds
+        : a.fareInfo.fareCount - b.fareInfo.fareCount
+    );
+    pickBest((a, b) =>
+      a.totalWalkMeters !== b.totalWalkMeters
+        ? a.totalWalkMeters - b.totalWalkMeters
+        : a.totalDurationSeconds - b.totalDurationSeconds
+    );
+    pickBest((a, b) =>
+      a.fareInfo.fareCount !== b.fareInfo.fareCount
+        ? a.fareInfo.fareCount - b.fareInfo.fareCount
+        : a.totalDurationSeconds - b.totalDurationSeconds
+    );
+    pickBest((a, b) =>
+      a.transfersCount !== b.transfersCount
+        ? a.transfersCount - b.transfersCount
+        : a.totalDurationSeconds - b.totalDurationSeconds
+    );
+
+    for (const item of uniquePool) {
+      if (selectedById.size >= maxResults) break;
+      if (!selectedById.has(item.id)) {
+        selectedById.set(item.id, item);
+      }
+    }
+
+    deduplicated = Array.from(selectedById.values()).sort((a, b) => {
+      if (a.scoreSeconds !== b.scoreSeconds) {
+        return a.scoreSeconds - b.scoreSeconds;
+      }
+      if (a.totalDurationSeconds !== b.totalDurationSeconds) {
+        return a.totalDurationSeconds - b.totalDurationSeconds;
+      }
+      return a.totalWalkMeters - b.totalWalkMeters;
+    });
   }
 
   const minDuration = Math.min(...deduplicated.map((i) => i.totalDurationSeconds));

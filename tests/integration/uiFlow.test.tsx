@@ -381,4 +381,165 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.getByTestId('search-input')).toBeTruthy();
     });
   });
+
+  it('suporta busca com número aproximado na via, seleção por pin no mapa e filtro por categoria', async () => {
+    const customGeocoder = new HybridGeocodingProvider(transitRepo, {
+      fetchFn: (async (url: string) => {
+        if (url.includes('photon.komoot.io/api/') && url.includes('822')) {
+          return { ok: true, json: async () => ({ features: [] }) };
+        }
+        if (url.includes('nominatim.openstreetmap.org/search')) {
+          return { ok: true, json: async () => [] };
+        }
+        if (url.includes('photon.komoot.io/api/')) {
+          return {
+            ok: true,
+            json: async () => ({
+              features: [
+                {
+                  geometry: { coordinates: [-34.8415, -7.9942] },
+                  properties: {
+                    osm_id: 901,
+                    street: 'Rua Pereira Simões',
+                    district: 'Bairro Novo',
+                    city: 'Olinda',
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        if (url.includes('photon.komoot.io/reverse')) {
+          if (url.includes('lat=-7.96')) {
+            return {
+              ok: true,
+              json: async () => ({
+                features: [
+                  {
+                    properties: {
+                      street: 'Av. Tiradentes',
+                      housenumber: '100',
+                      district: 'Rio Doce',
+                      city: 'Olinda',
+                    },
+                  },
+                ],
+              }),
+            };
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              features: [
+                {
+                  properties: {
+                    street: 'Av. Conselheiro Aguiar',
+                    housenumber: '1500',
+                    district: 'Boa Viagem',
+                    city: 'Recife',
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+
+    const screen = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <MainMapScreen
+          transitRepo={transitRepo}
+          favoritesRepo={favoritesRepo}
+          geocodingProvider={customGeocoder}
+          nowProvider={fixedNow}
+        />
+      </SafeAreaProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+    });
+
+    await fireEvent.press(screen.getByTestId('open-route-planner-button'));
+    expect(await screen.findByTestId('route-planner-panel')).toBeTruthy();
+
+    // 1. Digita endereço com número sem housenumber no OSM -> exibe badge aproximado
+    await fireEvent.changeText(
+      screen.getByTestId('planner-destination-input'),
+      'Rua Pereira Simões, 822'
+    );
+    expect(
+      await screen.findByTestId('planner-suggestion-approx-0', {}, { timeout: 2500 })
+    ).toHaveTextContent(/Número aproximado na via/i);
+    expect(screen.getByTestId('planner-pick-from-map-option')).toBeTruthy();
+
+    // 2. Seleciona Origem no mapa com arraste + reverseGeocode + confirmação
+    await fireEvent.press(screen.getByTestId('planner-pick-origin-map-button'));
+    expect(await screen.findByTestId('map-pin-picker-overlay')).toBeTruthy();
+    expect(screen.getByTestId('map-pin-picker-title')).toHaveTextContent('Definir origem no mapa');
+
+    await fireEvent(screen.getByTestId('maplibre-map'), 'regionWillChange', {
+      nativeEvent: { userInteraction: true },
+    });
+    expect(screen.getByTestId('map-pin-picker-address')).toHaveTextContent(/Solte o mapa/i);
+
+    await fireEvent(screen.getByTestId('maplibre-map'), 'regionDidChange', {
+      nativeEvent: {
+        center: [-34.85103, -7.96072],
+        zoom: 16,
+        bounds: [-34.855, -7.965, -34.847, -7.956],
+      },
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('map-pin-picker-address')).toHaveTextContent(
+          /Av\. Tiradentes, 100/
+        );
+      },
+      { timeout: 2500 }
+    );
+    await fireEvent.press(screen.getByTestId('map-pin-confirm-button'));
+    expect(useRoutePlannerStore.getState().origin?.label).toBe('Av. Tiradentes, 100');
+
+    // 3. Seleciona Destino no mapa (Boa Viagem) e dispara o cálculo automático
+    await fireEvent.press(await screen.findByTestId('planner-pick-destination-map-button'));
+    expect(await screen.findByTestId('map-pin-picker-title')).toHaveTextContent(
+      'Definir destino no mapa'
+    );
+
+    await fireEvent(screen.getByTestId('maplibre-map'), 'regionDidChange', {
+      nativeEvent: {
+        center: [-34.8992, -8.1205],
+        zoom: 16,
+        bounds: [-34.904, -8.125, -34.894, -8.116],
+      },
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('map-pin-picker-address')).toHaveTextContent(
+          /Av\. Conselheiro Aguiar, 1500/
+        );
+      },
+      { timeout: 2500 }
+    );
+    await fireEvent.press(screen.getByTestId('map-pin-confirm-button'));
+
+    // 4. Verifica seção de categorias e chips rápidos
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('highlighted-routes-section')).toBeTruthy();
+        expect(screen.getByTestId('category-badge-fastest')).toBeTruthy();
+      },
+      { timeout: 4000 }
+    );
+
+    await fireEvent.press(screen.getByTestId('category-filter-least_walking'));
+    expect(screen.getByTestId('itinerary-card-0')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('category-filter-all'));
+    expect(screen.getByTestId('highlighted-routes-section')).toBeTruthy();
+  });
 });

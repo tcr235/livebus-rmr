@@ -123,6 +123,7 @@ export function MainMapScreen({
 
   const {
     isOpen: isPlannerOpen,
+    pickingField,
     selectedItinerary,
     openPlanner,
     closePlanner,
@@ -134,6 +135,11 @@ export function MainMapScreen({
   const [favoriteStopsList, setFavoriteStopsList] = useState<Stop[]>([]);
   const [sheetLoading, setSheetLoading] = useState(false);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lon: number }>({
+    lat: RMR_DEFAULT_CENTER.lat,
+    lon: RMR_DEFAULT_CENTER.lon,
+  });
+  const [isMapDragging, setIsMapDragging] = useState(false);
 
   const stopSelectionKey = `${selectedStop?.stopId ?? ''}|${preselectedRouteId ?? ''}|${preselectedDirectionId ?? ''}`;
   const [sheetFilters, setSheetFilters] = useState<{
@@ -311,6 +317,9 @@ export function MainMapScreen({
 
   const handleSelectStop = useCallback(
     (stop: Stop) => {
+      if (pickingField !== null) {
+        return;
+      }
       Keyboard.dismiss();
       triggerLightHaptic();
       if (isPlannerOpen) {
@@ -318,7 +327,7 @@ export function MainMapScreen({
       }
       selectStop(stop);
     },
-    [closePlanner, isPlannerOpen, selectStop]
+    [closePlanner, isPlannerOpen, pickingField, selectStop]
   );
 
   const handleSearchChange = useCallback(
@@ -410,6 +419,28 @@ export function MainMapScreen({
       // Sem GPS disponível no ambiente
     }
   }, [focusCamera, setUserLocation]);
+
+  const handleRequestCurrentLocationEndpoint = useCallback(async (): Promise<RouteEndpoint> => {
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status === 'granted') {
+        const pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        });
+        const coords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        setUserLocation(coords);
+        return {
+          label: 'Sua localização',
+          lat: coords.lat,
+          lon: coords.lon,
+          isCurrentLocation: true,
+        };
+      }
+    } catch {
+      // Usa localização já conhecida ou centro padrão
+    }
+    return defaultPlannerOrigin;
+  }, [defaultPlannerOrigin, setUserLocation]);
 
   const handleTrackBus = useCallback(
     async (arrival: Arrival) => {
@@ -537,6 +568,11 @@ export function MainMapScreen({
         onSelectStop={handleSelectStop}
         onSelectRoutePreviewStop={handleSelectRoutePreviewStop}
         onViewportChange={handleViewportChange}
+        onMapDragStart={() => setIsMapDragging(true)}
+        onRegionCenterChange={(center) => {
+          setIsMapDragging(false);
+          setMapCenter(center);
+        }}
       />
 
       {!isPlannerOpen ? (
@@ -555,11 +591,16 @@ export function MainMapScreen({
 
       <RoutePlannerOverlay
         topInset={insets.top}
+        bottomInset={insets.bottom}
         dataSource={routingDataSource}
         geocodingProvider={geocodingProvider}
         defaultOrigin={defaultPlannerOrigin}
+        mapCenter={mapCenter}
+        isMapDragging={isMapDragging}
         nowProvider={nowProvider}
         onFocusBounds={focusBounds}
+        onFocusCamera={focusCamera}
+        onRequestCurrentLocation={handleRequestCurrentLocationEndpoint}
       />
 
       {!activeSelection && !isPlannerOpen ? (

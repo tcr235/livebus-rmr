@@ -1,21 +1,28 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard } from 'react-native';
 import * as Haptics from 'expo-haptics';
 
 import type { GeocodingPlace, GeocodingProvider } from '@/data/geocoding/types';
 import { computeItineraryBounds } from '@/domain/geo/routeGeoJson';
 import type { PlannedItinerary, RouteEndpoint, RoutingDataSource } from '@/domain/routing/types';
-import { useRoutePlannerStore } from '@/store/routePlannerStore';
+import { type RoutePickerField, useRoutePlannerStore } from '@/store/routePlannerStore';
 
+import { MapPinPickerOverlay } from './MapPinPickerOverlay';
 import { RoutePlannerPanel } from './RoutePlannerPanel';
 import { RouteResultsSheet } from './RouteResultsSheet';
 
 interface RoutePlannerOverlayProps {
   topInset: number;
+  bottomInset: number;
   dataSource: RoutingDataSource;
   geocodingProvider: GeocodingProvider;
   defaultOrigin: RouteEndpoint;
+  mapCenter: { lat: number; lon: number };
+  isMapDragging: boolean;
   nowProvider: () => Date;
   onFocusBounds: (bounds: [number, number, number, number]) => void;
+  onFocusCamera: (lon: number, lat: number, zoom?: number) => void;
+  onRequestCurrentLocation?: () => Promise<RouteEndpoint>;
 }
 
 function triggerHaptic(): void {
@@ -24,15 +31,21 @@ function triggerHaptic(): void {
 
 function RoutePlannerOverlayContent({
   topInset,
+  bottomInset,
   dataSource,
   geocodingProvider,
   defaultOrigin,
+  mapCenter,
+  isMapDragging,
   nowProvider,
   onFocusBounds,
+  onFocusCamera,
+  onRequestCurrentLocation,
 }: RoutePlannerOverlayProps) {
   const {
     origin,
     destination,
+    pickingField,
     maxWalkKm,
     onlySingleFare,
     itineraries,
@@ -42,6 +55,9 @@ function RoutePlannerOverlayContent({
     error,
     setOrigin,
     setDestination,
+    startPickingOnMap,
+    cancelPickingOnMap,
+    confirmPickedPoint,
     setMaxWalkKm,
     toggleOnlySingleFare,
     selectItinerary,
@@ -56,16 +72,37 @@ function RoutePlannerOverlayContent({
       ? originDraft.text
       : resolvedOriginLabel;
 
-  const [destinationText, setDestinationText] = useState('');
+  const resolvedDestLabel = destination?.label ?? '';
+  const [destinationDraft, setDestinationDraft] = useState<{ baseLabel: string; text: string } | null>(
+    null
+  );
+  const destinationText =
+    destinationDraft && destinationDraft.baseLabel === resolvedDestLabel
+      ? destinationDraft.text
+      : resolvedDestLabel;
+
   const [activeField, setActiveField] = useState<'origin' | 'destination' | null>(null);
   const [suggestions, setSuggestions] = useState<GeocodingPlace[]>([]);
   const geoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  const [pickContext, setPickContext] = useState<{
+    field: RoutePickerField;
+    initialCoords: { lat: number; lon: number };
+    baseMapCenter: { lat: number; lon: number };
+  } | null>(null);
+
+  const [resolvedPinState, setResolvedPinState] = useState<{
+    key: string;
+    place: GeocodingPlace;
+  } | null>(null);
 
   useEffect(() => {
     return () => {
       if (geoTimerRef.current) {
         clearTimeout(geoTimerRef.current);
       }
+      searchAbortRef.current?.abort();
     };
   }, []);
 
@@ -77,16 +114,86 @@ function RoutePlannerOverlayContent({
     void calculateRoutes(dataSource, nowProvider());
   }, [calculateRoutes, dataSource, destination, maxWalkKm, nowProvider, onlySingleFare, origin]);
 
+  // Coordenadas ativas do pino no mapa (derivadas do centro atual após qualquer movimento)
+  const activePinCoords = useMemo<{ lat: number; lon: number } | null>(() => {
+    if (!pickingField) {
+      return null;
+    }
+    if (pickContext && pickContext.field === pickingField) {
+      const moved =
+        Math.abs(mapCenter.lat - pickContext.baseMapCenter.lat) > 1e-6 ||
+        Math.abs(mapCenter.lon - pickContext.baseMapCenter.lon) > 1e-6;
+      return moved ? mapCenter : pickContext.initialCoords;
+    }
+    return mapCenter;
+  }, [mapCenter, pickContext, pickingField]);
+
+  const activePinKey = activePinCoords
+    ? `${pickingField}:${activePinCoords.lat.toFixed(5)},${activePinCoords.lon.toFixed(5)}`
+    : null;
+
+  // Geocodificação reversa com debounce (~350ms) e cancelamento ao mover o pino
+  useEffect(() => {
+    if (!pickingField || !activePinCoords || !activePinKey || isMapDragging) {
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void geocodingProvider
+        .reverseGeocode(activePinCoords.lat, activePinCoords.lon, { signal: controller.signal })
+        .then((place) => {
+          if (!cancelled) {
+            setResolvedPinState({ key: activePinKey, place });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setResolvedPinState({
+              key: activePinKey,
+              place: {
+                id: `pin-fallback-${activePinKey}`,
+                label: `Ponto no mapa (${activePinCoords.lat.toFixed(4)}, ${activePinCoords.lon.toFixed(4)})`,
+                subtitle: 'Localização selecionada no mapa',
+                lat: activePinCoords.lat,
+                lon: activePinCoords.lon,
+                source: 'map_pin',
+              },
+            });
+          }
+        });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activePinCoords, activePinKey, geocodingProvider, isMapDragging, pickingField]);
+
   const scheduleGeocode = useCallback(
     (query: string) => {
       if (geoTimerRef.current) {
         clearTimeout(geoTimerRef.current);
       }
+      searchAbortRef.current?.abort();
+
       geoTimerRef.current = setTimeout(() => {
+        const controller = new AbortController();
+        searchAbortRef.current = controller;
         void geocodingProvider
-          .search(query, 8)
-          .then((res) => setSuggestions(res))
-          .catch(() => setSuggestions([]));
+          .search(query, 8, { signal: controller.signal })
+          .then((res) => {
+            if (!controller.signal.aborted) {
+              setSuggestions(res);
+            }
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) {
+              setSuggestions([]);
+            }
+          });
       }, 400);
     },
     [geocodingProvider]
@@ -106,7 +213,7 @@ function RoutePlannerOverlayContent({
         setOriginDraft(null);
         setOrigin(endpoint);
       } else {
-        setDestinationText(place.label);
+        setDestinationDraft(null);
         setDestination(endpoint);
       }
       setActiveField(null);
@@ -114,6 +221,71 @@ function RoutePlannerOverlayContent({
     },
     [activeField, setDestination, setOrigin]
   );
+
+  const handleStartPickingOnMap = useCallback(
+    (field: RoutePickerField) => {
+      Keyboard.dismiss();
+      triggerHaptic();
+      searchAbortRef.current?.abort();
+      setActiveField(null);
+      setSuggestions([]);
+
+      const existing = field === 'origin' ? origin : destination;
+      const initialCoords = existing
+        ? { lat: existing.lat, lon: existing.lon }
+        : mapCenter;
+
+      setPickContext({
+        field,
+        initialCoords,
+        baseMapCenter: mapCenter,
+      });
+      startPickingOnMap(field);
+      onFocusCamera(initialCoords.lon, initialCoords.lat, 15.8);
+    },
+    [destination, mapCenter, onFocusCamera, origin, startPickingOnMap]
+  );
+
+  const handleConfirmPin = useCallback(() => {
+    if (!pickingField || !activePinCoords || !activePinKey) {
+      return;
+    }
+    triggerHaptic();
+    const resolved = resolvedPinState?.key === activePinKey ? resolvedPinState.place : null;
+    const endpoint: RouteEndpoint = resolved
+      ? {
+          label: resolved.label,
+          subtitle: resolved.subtitle,
+          lat: activePinCoords.lat,
+          lon: activePinCoords.lon,
+          stopId: resolved.stopId,
+        }
+      : {
+          label: `Ponto no mapa (${activePinCoords.lat.toFixed(4)}, ${activePinCoords.lon.toFixed(4)})`,
+          subtitle: 'Localização escolhida no mapa',
+          lat: activePinCoords.lat,
+          lon: activePinCoords.lon,
+        };
+
+    if (pickingField === 'origin') {
+      setOriginDraft(null);
+    } else {
+      setDestinationDraft(null);
+    }
+    setPickContext(null);
+    confirmPickedPoint(endpoint);
+  }, [activePinCoords, activePinKey, confirmPickedPoint, pickingField, resolvedPinState]);
+
+  const handleUsePinGps = useCallback(async () => {
+    triggerHaptic();
+    const gpsEndpoint = onRequestCurrentLocation
+      ? await onRequestCurrentLocation()
+      : defaultOrigin;
+    setOriginDraft(null);
+    setPickContext(null);
+    confirmPickedPoint(gpsEndpoint);
+    onFocusCamera(gpsEndpoint.lon, gpsEndpoint.lat, 15.5);
+  }, [confirmPickedPoint, defaultOrigin, onFocusCamera, onRequestCurrentLocation]);
 
   const handleSelectItinerary = useCallback(
     (itinerary: PlannedItinerary) => {
@@ -131,6 +303,31 @@ function RoutePlannerOverlayContent({
     triggerHaptic();
     setMaxWalkKm(null);
   }, [setMaxWalkKm]);
+
+  if (pickingField && activePinCoords && activePinKey) {
+    const currentResolved =
+      resolvedPinState?.key === activePinKey ? resolvedPinState.place : null;
+    const isResolving = !isMapDragging && currentResolved === null;
+
+    return (
+      <MapPinPickerOverlay
+        field={pickingField}
+        topInset={topInset}
+        bottomInset={bottomInset}
+        isDragging={isMapDragging}
+        isResolving={isResolving}
+        resolvedPlace={currentResolved}
+        coords={activePinCoords}
+        onUseCurrentLocation={pickingField === 'origin' ? () => void handleUsePinGps() : undefined}
+        onConfirm={handleConfirmPin}
+        onCancel={() => {
+          triggerHaptic();
+          setPickContext(null);
+          cancelPickingOnMap();
+        }}
+      />
+    );
+  }
 
   return (
     <>
@@ -151,7 +348,7 @@ function RoutePlannerOverlayContent({
             scheduleGeocode(txt);
           }}
           onChangeDestinationText={(txt) => {
-            setDestinationText(txt);
+            setDestinationDraft({ baseLabel: resolvedDestLabel, text: txt });
             setActiveField('destination');
             scheduleGeocode(txt);
           }}
@@ -160,6 +357,7 @@ function RoutePlannerOverlayContent({
             scheduleGeocode(field === 'origin' ? '' : destinationText);
           }}
           onSelectSuggestion={handleSelectSuggestion}
+          onPickOnMap={handleStartPickingOnMap}
           onUseCurrentLocation={() => {
             triggerHaptic();
             setOriginDraft(null);

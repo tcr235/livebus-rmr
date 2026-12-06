@@ -375,7 +375,7 @@ async function planWithPatternNetwork(
   const maxWalkMeters =
     request.maxWalkKm !== null ? Math.max(100, Math.round(request.maxWalkKm * 1000)) : null;
   const maxTransfers = Math.max(0, Math.min(2, request.maxTransfers ?? 2));
-  const maxResults = request.maxResults ?? 5;
+  const maxResults = request.maxResults ?? 10;
 
   const radiiToTry =
     maxWalkMeters !== null
@@ -410,7 +410,7 @@ async function planWithPatternNetwork(
       destAccessStops,
       maxWalkMeters,
       maxTransfers,
-      maxChains: 16,
+      maxChains: 28,
     });
 
     if (chains.length === 0) {
@@ -441,7 +441,7 @@ async function planWithPatternNetwork(
       const evaluatedNextShift = (
         await Promise.all(
           chains
-            .slice(0, 12)
+            .slice(0, 18)
             .map((chain) =>
               evaluateChainTimetable(
                 chain,
@@ -550,7 +550,7 @@ async function planWithLegacyRaptor(
   const maxWalkMeters =
     request.maxWalkKm !== null ? Math.max(100, Math.round(request.maxWalkKm * 1000)) : null;
   const maxRounds = Math.max(1, Math.min(3, (request.maxTransfers ?? 2) + 1));
-  const maxResults = request.maxResults ?? 5;
+  const maxResults = request.maxResults ?? 10;
 
   const radiiToTry =
     maxWalkMeters !== null ? [maxWalkMeters] : Array.from(PROGRESSIVE_WALK_RADII_METERS);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { NodeSqliteExecutor } from '@/data/db/nodeSqliteAdapter';
 import { TransitRepository } from '@/data/db/transitRepository';
 import { SqliteRoutingDataSource } from '@/data/routing/sqliteRoutingDataSource';
+import { categorizeRoutes } from '@/domain/routing/categorizeRoutes';
 import { planTransitRoutes } from '@/domain/routing/raptor';
 
 const OFFICIAL_DB_PATH = path.resolve(process.cwd(), 'assets/db/rmr-transit.db');
@@ -91,7 +92,35 @@ const REAL_RMR_PAIRS = [
 
         expect(routes.length).toBeGreaterThanOrEqual(1);
         expect(elapsedMs).toBeLessThan(500);
+
+        const categorized = categorizeRoutes(routes);
+        const totalRendered = categorized.highlighted.length + categorized.remaining.length;
+        expect(totalRendered).toBe(routes.length);
       }
+    });
+
+    it('preserva até 10 rotas Pareto-diversas e categoriza sem duplicatas', async () => {
+      const weekdayMorning = new Date('2026-12-07T11:30:00.000Z'); // 08:30 America/Recife
+      const routes = await planTransitRoutes(
+        {
+          origin: REAL_RMR_PAIRS[0].origin,
+          destination: REAL_RMR_PAIRS[0].destination,
+          now: weekdayMorning,
+          maxWalkKm: null,
+          maxResults: 10,
+        },
+        dataSource
+      );
+
+      expect(routes.length).toBeGreaterThanOrEqual(8);
+      const categorized = categorizeRoutes(routes);
+      expect(categorized.highlighted.length).toBeGreaterThanOrEqual(2);
+      expect(categorized.remaining.length).toBeGreaterThanOrEqual(1);
+      const allIds = [
+        ...categorized.highlighted.map((c) => c.itinerary.id),
+        ...categorized.remaining.map((r) => r.id),
+      ];
+      expect(new Set(allIds).size).toBe(allIds.length);
     });
 
     it('mantém rotas disponíveis via fallback de calendário mesmo fora de [start_date, end_date]', async () => {
