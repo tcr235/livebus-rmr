@@ -42,6 +42,18 @@ export interface ThemePalette {
     active: string;
     inactive: string;
   };
+  direction: {
+    outboundBg: string;
+    outboundText: string;
+    inboundBg: string;
+    inboundText: string;
+  };
+  fareBadge: {
+    info: string;
+    infoSoft: string;
+  };
+  routeLegs: readonly [string, string, string];
+  walkLine: string;
 }
 
 export const lightTheme: ThemePalette = {
@@ -88,6 +100,18 @@ export const lightTheme: ThemePalette = {
     active: '#F59E0B',
     inactive: '#64748B',
   },
+  direction: {
+    outboundBg: '#DBEAFE',
+    outboundText: '#1D4ED8',
+    inboundBg: '#FEF3C7',
+    inboundText: '#B45309',
+  },
+  fareBadge: {
+    info: '#1D4ED8',
+    infoSoft: '#DBEAFE',
+  },
+  routeLegs: ['#0057D9', '#EA580C', '#059669'],
+  walkLine: '#475569',
 };
 
 export const darkTheme: ThemePalette = {
@@ -134,6 +158,18 @@ export const darkTheme: ThemePalette = {
     active: '#FBBF24',
     inactive: '#94A3B8',
   },
+  direction: {
+    outboundBg: '#1E3A8A',
+    outboundText: '#93C5FD',
+    inboundBg: '#78350F',
+    inboundText: '#FCD34D',
+  },
+  fareBadge: {
+    info: '#60A5FA',
+    infoSoft: '#1E3A8A',
+  },
+  routeLegs: ['#3B82F6', '#F97316', '#10B981'],
+  walkLine: '#94A3B8',
 };
 
 export const typography = {

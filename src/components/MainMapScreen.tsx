@@ -5,15 +5,22 @@ import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { FavoritesRepository } from '@/data/db/favoritesRepository';
+import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
 import type { TransitRepository } from '@/data/db/transitRepository';
+import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
+import type { GeocodingProvider } from '@/data/geocoding/types';
+import { SqliteRoutingDataSource } from '@/data/routing/sqliteRoutingDataSource';
 import { CachedTrafficProvider } from '@/data/traffic/cachedTrafficProvider';
-import type { Arrival, Route, ScheduleEntry, SearchResult, Stop } from '@/domain/models/transit';
+import { computeBoundsFromPoints } from '@/domain/geo/routeGeoJson';
+import type { Arrival, BoundingBox, Route, ScheduleEntry, SearchResult, Stop } from '@/domain/models/transit';
+import type { RouteEndpoint } from '@/domain/routing/types';
 import { EstimatedTrackingProvider } from '@/domain/tracking/estimatedProvider';
 import { GtfsRtTrackingProvider } from '@/domain/tracking/gtfsRtProvider';
 import type { BusTrackingProvider } from '@/domain/tracking/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
+import { useRoutePlannerStore } from '@/store/routePlannerStore';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
@@ -21,6 +28,8 @@ import { FavoritesPanel } from './FavoritesPanel';
 import { FocusHud } from './FocusHud';
 import { MapCanvas } from './MapCanvas';
 import { QuickActions } from './QuickActions';
+import { RouteDirectionBanner } from './RouteDirectionBanner';
+import { RoutePlannerOverlay } from './RoutePlannerOverlay';
 import { SearchBar } from './SearchBar';
 import { StopBottomSheet } from './StopBottomSheet';
 
@@ -28,6 +37,7 @@ export interface MainMapScreenProps {
   transitRepo: TransitRepository;
   favoritesRepo: FavoritesRepository;
   trackingProvider?: BusTrackingProvider;
+  geocodingProvider?: GeocodingProvider;
   nowProvider?: () => Date;
 }
 
@@ -41,6 +51,7 @@ export function MainMapScreen({
   transitRepo,
   favoritesRepo,
   trackingProvider: injectedProvider,
+  geocodingProvider: injectedGeocodingProvider,
   nowProvider = DEFAULT_NOW_PROVIDER,
 }: MainMapScreenProps) {
   const theme = useTheme();
@@ -53,10 +64,23 @@ export function MainMapScreen({
     return new GtfsRtTrackingProvider({ fallbackProvider: estimated });
   }, [injectedProvider, transitRepo]);
 
+  const routingDataSource = useMemo(
+    () => new SqliteRoutingDataSource(transitRepo.executor, transitRepo),
+    [transitRepo]
+  );
+
+  const geocodingProvider = useMemo<GeocodingProvider>(
+    () => injectedGeocodingProvider ?? new HybridGeocodingProvider(transitRepo),
+    [injectedGeocodingProvider, transitRepo]
+  );
+
   const {
     stops,
+    viewportZoom,
     selectedStop,
     preselectedRouteId,
+    preselectedDirectionId,
+    routePreview,
     cameraTarget,
     searchQuery,
     searchResults,
@@ -64,14 +88,19 @@ export function MainMapScreen({
     isFavoritesOpen,
     isDbReady,
     dbError,
+    userLocation,
     loadStops,
+    loadStopsForViewport,
     selectStop,
     clearSelectedStop,
+    setRoutePreview,
+    clearRoutePreview,
     setSearchQuery,
     setSearchOpen,
     runSearch,
     setUserLocation,
     focusCamera,
+    focusBounds,
     setFavoritesOpen,
   } = useMapStore();
 
@@ -92,13 +121,39 @@ export function MainMapScreen({
     stopTracking,
   } = useFocusTrackingStore();
 
+  const {
+    isOpen: isPlannerOpen,
+    selectedItinerary,
+    openPlanner,
+    closePlanner,
+  } = useRoutePlannerStore();
+
   const [stopRoutes, setStopRoutes] = useState<Route[]>([]);
   const [arrivals, setArrivals] = useState<Arrival[]>([]);
   const [fullSchedule, setFullSchedule] = useState<ScheduleEntry[]>([]);
+  const [favoriteStopsList, setFavoriteStopsList] = useState<Stop[]>([]);
   const [sheetLoading, setSheetLoading] = useState(false);
-  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
-  const [showFullSchedule, setShowFullSchedule] = useState(false);
+
+  const stopSelectionKey = `${selectedStop?.stopId ?? ''}|${preselectedRouteId ?? ''}|${preselectedDirectionId ?? ''}`;
+  const [sheetFilters, setSheetFilters] = useState<{
+    key: string;
+    routeId: string | null;
+    directionId: number | null;
+    showFullSchedule: boolean;
+  }>({
+    key: '',
+    routeId: null,
+    directionId: null,
+    showFullSchedule: false,
+  });
+
+  const selectedRouteId =
+    sheetFilters.key === stopSelectionKey ? sheetFilters.routeId : preselectedRouteId;
+  const selectedDirectionId =
+    sheetFilters.key === stopSelectionKey ? sheetFilters.directionId : preselectedDirectionId;
+  const showFullSchedule =
+    sheetFilters.key === stopSelectionKey ? sheetFilters.showFullSchedule : false;
 
   // Carrega paradas do SQLite e favoritos locais na montagem
   useEffect(() => {
@@ -140,7 +195,7 @@ export function MainMapScreen({
     };
   }, [setUserLocation]);
 
-  // Carrega linhas e chegadas sempre que uma parada é selecionada
+  // Carrega linhas e chegadas da parada selecionada (respeitando filtro opcional de sentido)
   useEffect(() => {
     if (!selectedStop) {
       return;
@@ -149,12 +204,11 @@ export function MainMapScreen({
     let cancelled = false;
     const loadStopData = async () => {
       setSheetLoading(true);
-      setSelectedRouteId(preselectedRouteId);
-      setShowFullSchedule(false);
       const now = nowProvider();
       const [routes, nextArrivals] = await Promise.all([
         transitRepo.getRoutesForStop(selectedStop.stopId),
         transitRepo.getUpcomingArrivalsForStop(selectedStop.stopId, now, {
+          directionId: typeof selectedDirectionId === 'number' ? selectedDirectionId : undefined,
           windowMinutes: 90,
           limit: 30,
         }),
@@ -169,7 +223,7 @@ export function MainMapScreen({
     return () => {
       cancelled = true;
     };
-  }, [nowProvider, preselectedRouteId, selectedStop, transitRepo]);
+  }, [nowProvider, selectedDirectionId, selectedStop, transitRepo]);
 
   // Carrega grade completa do dia quando o toggle está ativo
   useEffect(() => {
@@ -186,7 +240,8 @@ export function MainMapScreen({
       const entries = await transitRepo.getFullDayScheduleForStopLine(
         selectedStop.stopId,
         targetRoute.routeId,
-        nowProvider()
+        nowProvider(),
+        typeof selectedDirectionId === 'number' ? selectedDirectionId : undefined
       );
       if (!cancelled) {
         setFullSchedule(entries);
@@ -196,7 +251,15 @@ export function MainMapScreen({
     return () => {
       cancelled = true;
     };
-  }, [nowProvider, selectedRouteId, selectedStop, showFullSchedule, stopRoutes, transitRepo]);
+  }, [
+    nowProvider,
+    selectedDirectionId,
+    selectedRouteId,
+    selectedStop,
+    showFullSchedule,
+    stopRoutes,
+    transitRepo,
+  ]);
 
   // Loop leve de atualização (2s) exclusivamente no Modo Foco
   useEffect(() => {
@@ -209,13 +272,53 @@ export function MainMapScreen({
     return () => clearInterval(interval);
   }, [activeSelection, nowProvider, refreshTracking, trackingProvider]);
 
+  const defaultPlannerOrigin = useMemo<RouteEndpoint>(
+    () =>
+      userLocation
+        ? {
+            label: 'Sua localização',
+            lat: userLocation.lat,
+            lon: userLocation.lon,
+            isCurrentLocation: true,
+          }
+        : {
+            label: 'Centro do mapa',
+            lat: RMR_DEFAULT_CENTER.lat,
+            lon: RMR_DEFAULT_CENTER.lon,
+            isCurrentLocation: true,
+          },
+    [userLocation]
+  );
+
+  const handleOpenRoutePlanner = useCallback(() => {
+    Keyboard.dismiss();
+    triggerLightHaptic();
+    clearRoutePreview();
+    clearSelectedStop();
+    stopTracking();
+    setSearchOpen(false);
+    setFavoritesOpen(false);
+    openPlanner(defaultPlannerOrigin);
+  }, [
+    clearRoutePreview,
+    clearSelectedStop,
+    defaultPlannerOrigin,
+    openPlanner,
+    setFavoritesOpen,
+    setSearchOpen,
+    stopTracking,
+  ]);
+
   const handleSelectStop = useCallback(
     (stop: Stop) => {
       Keyboard.dismiss();
       triggerLightHaptic();
+      if (isPlannerOpen) {
+        closePlanner();
+      }
       selectStop(stop);
     },
-    [selectStop]
+    [closePlanner, isPlannerOpen, selectStop]
   );
 
   const handleSearchChange = useCallback(
@@ -235,16 +338,62 @@ export function MainMapScreen({
   }, [setSearchOpen, setSearchQuery]);
 
   const handleSelectSearchResult = useCallback(
-    (result: SearchResult) => {
+    async (result: SearchResult) => {
       Keyboard.dismiss();
       triggerLightHaptic();
       if (result.kind === 'stop') {
+        clearRoutePreview();
         selectStop(result.stop);
+        return;
+      }
+
+      clearSelectedStop();
+      stopTracking();
+      const geometry = await transitRepo.getRouteDirectionGeometry(
+        result.route.routeId,
+        result.directionId,
+        result.shapeId
+      );
+      setRoutePreview({
+        direction: result,
+        shape: geometry.shape,
+        stops: geometry.stops,
+      });
+
+      const boundsPts =
+        geometry.shape.length > 0
+          ? geometry.shape
+          : geometry.stops.map((s) => ({ lat: s.stopLat, lon: s.stopLon }));
+      const bounds = computeBoundsFromPoints(boundsPts);
+      if (bounds) {
+        focusBounds(bounds);
       } else {
-        selectStop(result.primaryStop, result.route.routeId);
+        focusCamera(result.primaryStop.stopLon, result.primaryStop.stopLat, 13.5);
       }
     },
-    [selectStop]
+    [
+      clearRoutePreview,
+      clearSelectedStop,
+      focusBounds,
+      focusCamera,
+      selectStop,
+      setRoutePreview,
+      stopTracking,
+      transitRepo,
+    ]
+  );
+
+  const handleSelectRoutePreviewStop = useCallback(
+    (stop: Stop) => {
+      Keyboard.dismiss();
+      triggerLightHaptic();
+      if (routePreview) {
+        selectStop(stop, routePreview.direction.route.routeId, routePreview.direction.directionId);
+      } else {
+        selectStop(stop);
+      }
+    },
+    [routePreview, selectStop]
   );
 
   const handleCenterGps = useCallback(async () => {
@@ -306,10 +455,30 @@ export function MainMapScreen({
     [favoritesRepo, toggleFavoriteRoute]
   );
 
-  const favoriteStops = useMemo(
-    () => stops.filter((s) => favoriteStopIds.includes(s.stopId)),
-    [favoriteStopIds, stops]
+  const handleViewportChange = useCallback(
+    (bbox: BoundingBox, zoom: number) => {
+      void loadStopsForViewport(transitRepo, bbox, zoom);
+    },
+    [loadStopsForViewport, transitRepo]
   );
+
+  useEffect(() => {
+    let active = true;
+    const loadFavStops = async () => {
+      if (favoriteStopIds.length === 0) {
+        setFavoriteStopsList([]);
+        return;
+      }
+      const rows = await transitRepo.getStopsByIds(favoriteStopIds);
+      if (active) {
+        setFavoriteStopsList(rows);
+      }
+    };
+    void loadFavStops();
+    return () => {
+      active = false;
+    };
+  }, [favoriteStopIds, transitRepo]);
 
   const quickActionsBottomOffset = activeSelection
     ? Math.max(insets.bottom, spacing.md) + 168
@@ -356,34 +525,64 @@ export function MainMapScreen({
     <View style={styles.root} testID="main-map-screen">
       <MapCanvas
         stops={stops}
+        viewportZoom={viewportZoom}
         cameraTarget={cameraTarget}
         activeSelection={activeSelection}
         activeShape={activeShape}
         trackedBuses={trackedBuses}
+        routePreview={routePreview}
+        selectedItinerary={selectedItinerary}
+        showZoomHint={!selectedStop && !isPlannerOpen}
+        bottomHintOffset={Math.max(insets.bottom, spacing.md) + 24}
         onSelectStop={handleSelectStop}
+        onSelectRoutePreviewStop={handleSelectRoutePreviewStop}
+        onViewportChange={handleViewportChange}
       />
 
-      <SearchBar
+      {!isPlannerOpen ? (
+        <SearchBar
+          topInset={insets.top}
+          query={searchQuery}
+          results={searchResults}
+          isOpen={isSearchOpen}
+          onChangeQuery={handleSearchChange}
+          onFocusInput={handleSearchFocus}
+          onClear={handleSearchClear}
+          onSelectResult={(res) => void handleSelectSearchResult(res)}
+          onOpenRoutePlanner={handleOpenRoutePlanner}
+        />
+      ) : null}
+
+      <RoutePlannerOverlay
         topInset={insets.top}
-        query={searchQuery}
-        results={searchResults}
-        isOpen={isSearchOpen}
-        onChangeQuery={handleSearchChange}
-        onFocusInput={handleSearchFocus}
-        onClear={handleSearchClear}
-        onSelectResult={handleSelectSearchResult}
+        dataSource={routingDataSource}
+        geocodingProvider={geocodingProvider}
+        defaultOrigin={defaultPlannerOrigin}
+        nowProvider={nowProvider}
+        onFocusBounds={focusBounds}
       />
+
+      {!activeSelection && !isPlannerOpen ? (
+        <RouteDirectionBanner
+          preview={routePreview}
+          topInset={insets.top}
+          onClose={() => {
+            triggerLightHaptic();
+            clearRoutePreview();
+          }}
+        />
+      ) : null}
 
       <FavoritesPanel
-        visible={isFavoritesOpen}
-        favoriteStops={favoriteStops}
+        visible={isFavoritesOpen && !isPlannerOpen}
+        favoriteStops={favoriteStopsList}
         favoriteRouteIds={favoriteRouteIds}
         topInset={insets.top}
         onSelectStop={handleSelectStop}
         onClose={() => setFavoritesOpen(false)}
       />
 
-      {!selectedStop && !activeSelection ? (
+      {!selectedStop && !activeSelection && !isPlannerOpen ? (
         <QuickActions
           bottomOffset={quickActionsBottomOffset}
           hasFavorites={favoriteStopIds.length > 0 || favoriteRouteIds.length > 0}
@@ -409,7 +608,13 @@ export function MainMapScreen({
         showFullSchedule={showFullSchedule}
         onSelectRoute={(routeId) => {
           triggerLightHaptic();
-          setSelectedRouteId(routeId);
+          setSheetFilters({
+            key: stopSelectionKey,
+            routeId,
+            directionId:
+              routeId === null || routeId !== preselectedRouteId ? null : selectedDirectionId,
+            showFullSchedule,
+          });
           setOnlyFavorites(false);
         }}
         onToggleOnlyFavorites={() => {
@@ -418,7 +623,12 @@ export function MainMapScreen({
         }}
         onToggleFullSchedule={() => {
           triggerLightHaptic();
-          setShowFullSchedule((prev) => !prev);
+          setSheetFilters({
+            key: stopSelectionKey,
+            routeId: selectedRouteId,
+            directionId: selectedDirectionId,
+            showFullSchedule: !showFullSchedule,
+          });
         }}
         onToggleFavoriteStop={handleToggleFavStop}
         onToggleFavoriteRoute={handleToggleFavRoute}
