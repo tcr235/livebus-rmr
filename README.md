@@ -18,23 +18,23 @@ pnpm install
 
 ## Banco GTFS Local (Recife & Olinda)
 
-O aplicativo embarca o banco SQLite em `assets/db/rmr-transit.db`.
+O aplicativo embarca o banco SQLite em `assets/db/rmr-transit.db`. Como o banco completo gerado a partir do GTFS oficial do Grande Recife ultrapassa 50 MB (223 MB com 3,14 milhões de `stop_times` e 417 mil pontos de `shapes`), o arquivo `assets/db/rmr-transit.db` fica no `.gitignore` e deve ser gerado localmente antes do build:
 
-### Gerar banco seed de desenvolvimento (offline)
+### Atualizar com GTFS oficial do Grande Recife
+Usa automaticamente `data/raw/gtfs-grande-recife.zip` / `data/raw/gtfs.zip`, baixa do portal oficial quando ausente, ou ingere um `.zip` informado via `--input`:
+```bash
+# Detecção local automática (data/raw/) ou download oficial
+pnpm gtfs:update
+
+# Ou a partir de um arquivo GTFS .zip específico
+pnpm gtfs:update -- --input /caminho/para/gtfs-grande-recife.zip
+```
+O pipeline filtra paradas no recorte de Recife e Olinda (`lat -8.175..-7.935`, `lon -35.035..-34.810`) preservando viagens inteiras (`trips`, `stop_times` e `shapes` completos), classifica `ti` / `brt` / `stop`, enriquece eventuais shapes esparsos via OSRM (com cache em `data/cache/osrm/`), indexa e executa `VACUUM` + `ANALYZE`.
+
+### Gerar banco seed de desenvolvimento (offline, enriquecido com OSRM)
 ```bash
 pnpm gtfs:seed
 ```
-
-### Atualizar com GTFS oficial do Grande Recife
-Tenta baixar automaticamente do portal do Grande Recife ou ingere um arquivo `.zip` local:
-```bash
-# Download automático do portal oficial
-pnpm gtfs:update
-
-# Ou a partir de um arquivo GTFS .zip baixado localmente
-pnpm gtfs:update -- --input /caminho/para/gtfs-grande-recife.zip
-```
-O pipeline filtra paradas no recorte de Recife e Olinda (`lat -8.165..-7.945`, `lon -35.025..-34.815`) preservando viagens inteiras (`trips`, `stop_times` e `shapes`), classifica `ti` / `brt` / `stop`, indexa e executa `VACUUM` + `ANALYZE`.
 
 ## Variáveis Opcionais (`.env`)
 Copie `.env.example` para `.env` se quiser habilitar integrações externas opcionais (sem `.env`, o app opera 100% offline com a heurística de trânsito da RMR):
