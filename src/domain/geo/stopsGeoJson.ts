@@ -1,11 +1,18 @@
 import type { Stop } from '@/domain/models/transit';
 
+import { REGULAR_STOPS_MIN_ZOOM, TI_BRT_MIN_ZOOM } from './viewport';
+
 export interface StopFeatureProperties {
   stopId: string;
   stopName: string;
   category: Stop['stopCategory'];
   priority: number;
 }
+
+export const EMPTY_STOP_COLLECTION: GeoJSON.FeatureCollection<GeoJSON.Point, StopFeatureProperties> = {
+  type: 'FeatureCollection',
+  features: [],
+};
 
 function toStopFeature(stop: Stop): GeoJSON.Feature<GeoJSON.Point, StopFeatureProperties> {
   return {
@@ -25,8 +32,12 @@ function toStopFeature(stop: Stop): GeoJSON.Feature<GeoJSON.Point, StopFeaturePr
 }
 
 export function buildRegularStopsGeoJson(
-  stops: readonly Stop[]
+  stops: readonly Stop[],
+  zoom?: number
 ): GeoJSON.FeatureCollection<GeoJSON.Point, StopFeatureProperties> {
+  if (typeof zoom === 'number' && zoom < REGULAR_STOPS_MIN_ZOOM) {
+    return EMPTY_STOP_COLLECTION;
+  }
   return {
     type: 'FeatureCollection',
     features: stops.filter((s) => s.stopCategory === 'stop').map(toStopFeature),
@@ -34,8 +45,12 @@ export function buildRegularStopsGeoJson(
 }
 
 export function buildTiBrtGeoJson(
-  stops: readonly Stop[]
+  stops: readonly Stop[],
+  zoom?: number
 ): GeoJSON.FeatureCollection<GeoJSON.Point, StopFeatureProperties> {
+  if (typeof zoom === 'number' && zoom < TI_BRT_MIN_ZOOM) {
+    return EMPTY_STOP_COLLECTION;
+  }
   return {
     type: 'FeatureCollection',
     features: stops

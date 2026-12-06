@@ -1,5 +1,5 @@
-import React, { memo, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { type NativeSyntheticEvent, StyleSheet, Text, View } from 'react-native';
 import {
   Camera,
   type CameraRef,
@@ -8,48 +8,124 @@ import {
   Layer,
   Map,
   UserLocation,
+  type ViewStateChangeEvent,
 } from '@maplibre/maplibre-react-native';
 
 import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
+import {
+  buildItineraryBusGeoJson,
+  buildItineraryPointsGeoJson,
+  buildItineraryWalkGeoJson,
+  buildRoutePreviewLineGeoJson,
+  buildRoutePreviewStopsGeoJson,
+} from '@/domain/geo/routeGeoJson';
 import { buildRegularStopsGeoJson, buildTiBrtGeoJson } from '@/domain/geo/stopsGeoJson';
-import type { FocusSelection, ShapePoint, Stop, TrackedBus } from '@/domain/models/transit';
+import {
+  boundsTupleToBoundingBox,
+  REGULAR_STOPS_MIN_ZOOM,
+  TI_BRT_MIN_ZOOM,
+  VIEWPORT_DEBOUNCE_MS,
+} from '@/domain/geo/viewport';
+import type {
+  BoundingBox,
+  FocusSelection,
+  RoutePreviewState,
+  ShapePoint,
+  Stop,
+  TrackedBus,
+} from '@/domain/models/transit';
+import type { PlannedItinerary } from '@/domain/routing/types';
 import type { CameraTarget } from '@/store/mapStore';
+import { elevation, radii, spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
 const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
 interface MapCanvasProps {
   stops: Stop[];
+  viewportZoom: number;
   cameraTarget: CameraTarget;
   activeSelection: FocusSelection | null;
   activeShape: ShapePoint[];
   trackedBuses: TrackedBus[];
+  routePreview?: RoutePreviewState | null;
+  selectedItinerary?: PlannedItinerary | null;
+  hideBaseStops?: boolean;
+  showZoomHint?: boolean;
+  bottomHintOffset?: number;
   onSelectStop: (stop: Stop) => void;
+  onSelectRoutePreviewStop?: (stop: Stop) => void;
+  onViewportChange?: (bbox: BoundingBox, zoom: number) => void;
 }
 
 function MapCanvasInner({
   stops,
+  viewportZoom,
   cameraTarget,
   activeSelection,
   activeShape,
   trackedBuses,
+  routePreview = null,
+  selectedItinerary = null,
+  hideBaseStops = false,
+  showZoomHint = true,
+  bottomHintOffset = spacing.lg,
   onSelectStop,
+  onSelectRoutePreviewStop,
+  onViewportChange,
 }: MapCanvasProps) {
   const theme = useTheme();
   const cameraRef = useRef<CameraRef>(null);
   const regularSourceRef = useRef<GeoJSONSourceRef>(null);
   const lastSeqRef = useRef<number>(0);
+  const viewportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (viewportTimerRef.current) {
+        clearTimeout(viewportTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (cameraTarget.seq > 0 && cameraTarget.seq !== lastSeqRef.current) {
       lastSeqRef.current = cameraTarget.seq;
-      cameraRef.current?.easeTo({
-        center: [cameraTarget.lon, cameraTarget.lat],
-        zoom: cameraTarget.zoom,
-        duration: 450,
-      });
+      if (cameraTarget.bounds) {
+        cameraRef.current?.fitBounds(cameraTarget.bounds, {
+          padding: { top: 120, right: 40, bottom: 260, left: 40 },
+          duration: 450,
+        });
+      } else {
+        cameraRef.current?.easeTo({
+          center: [cameraTarget.lon, cameraTarget.lat],
+          zoom: cameraTarget.zoom,
+          duration: 450,
+        });
+      }
     }
   }, [cameraTarget]);
+
+  const handleRegionDidChange = useCallback(
+    (event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
+      if (!onViewportChange) return;
+      const evt = (event?.nativeEvent ?? event) as Partial<ViewStateChangeEvent> | undefined;
+      const bounds = evt?.bounds;
+      const zoom = evt?.zoom;
+      if (!bounds || bounds.length < 4 || typeof zoom !== 'number' || !Number.isFinite(zoom)) {
+        return;
+      }
+      const bbox = boundsTupleToBoundingBox(bounds);
+      if (viewportTimerRef.current) {
+        clearTimeout(viewportTimerRef.current);
+      }
+      viewportTimerRef.current = setTimeout(() => {
+        viewportTimerRef.current = null;
+        onViewportChange(bbox, zoom);
+      }, VIEWPORT_DEBOUNCE_MS);
+    },
+    [onViewportChange]
+  );
 
   const stopLookup = useMemo(() => {
     const map = new globalThis.Map<string, Stop>();
@@ -59,8 +135,45 @@ function MapCanvasInner({
     return map;
   }, [stops]);
 
-  const regularStopsGeoJson = useMemo(() => buildRegularStopsGeoJson(stops), [stops]);
-  const tiBrtGeoJson = useMemo(() => buildTiBrtGeoJson(stops), [stops]);
+  const effectiveHideBase = hideBaseStops || routePreview !== null || selectedItinerary !== null;
+
+  const itineraryWalkGeoJson = useMemo(
+    () => buildItineraryWalkGeoJson(selectedItinerary),
+    [selectedItinerary]
+  );
+  const itineraryBusGeoJson = useMemo(
+    () => buildItineraryBusGeoJson(selectedItinerary, theme.routeLegs),
+    [selectedItinerary, theme.routeLegs]
+  );
+  const itineraryPointsGeoJson = useMemo(
+    () => buildItineraryPointsGeoJson(selectedItinerary),
+    [selectedItinerary]
+  );
+
+  const regularStopsGeoJson = useMemo(
+    () => buildRegularStopsGeoJson(effectiveHideBase ? [] : stops, viewportZoom),
+    [effectiveHideBase, stops, viewportZoom]
+  );
+  const tiBrtGeoJson = useMemo(
+    () => buildTiBrtGeoJson(effectiveHideBase ? [] : stops, viewportZoom),
+    [effectiveHideBase, stops, viewportZoom]
+  );
+
+  const previewLineGeoJson = useMemo(
+    () => (activeSelection ? null : buildRoutePreviewLineGeoJson(routePreview)),
+    [activeSelection, routePreview]
+  );
+  const previewStopsGeoJson = useMemo(
+    () => (activeSelection ? null : buildRoutePreviewStopsGeoJson(routePreview)),
+    [activeSelection, routePreview]
+  );
+  const previewStopLookup = useMemo(() => {
+    const map = new globalThis.Map<string, Stop>();
+    for (const s of routePreview?.stops ?? []) {
+      map.set(s.stopId, s);
+    }
+    return map;
+  }, [routePreview]);
 
   const routeGeoJson = useMemo<GeoJSON.FeatureCollection<GeoJSON.LineString> | null>(() => {
     if (!activeSelection || activeShape.length < 2) {
@@ -170,6 +283,51 @@ function MapCanvasInner({
     }
   };
 
+  const hintStyles = useMemo(
+    () =>
+      StyleSheet.create({
+        pill: {
+          position: 'absolute',
+          left: spacing.lg,
+          bottom: bottomHintOffset,
+          backgroundColor: theme.surface.card,
+          borderRadius: radii.pill,
+          borderWidth: 1,
+          borderColor: theme.surface.border,
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.xs + 2,
+          ...elevation.floating,
+        },
+        text: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '600',
+          color: theme.surface.textSecondary,
+        },
+      }),
+    [bottomHintOffset, theme]
+  );
+
+  const handlePreviewStopsPress = (event: unknown) => {
+    const evt = event as {
+      nativeEvent?: { features?: GeoJSON.Feature[] };
+      features?: GeoJSON.Feature[];
+    };
+    const features = evt.nativeEvent?.features ?? evt.features ?? [];
+    for (const feature of features) {
+      const props = feature.properties as { stopId?: string } | null | undefined;
+      if (props?.stopId) {
+        const stop = previewStopLookup.get(props.stopId);
+        if (stop) {
+          (onSelectRoutePreviewStop ?? onSelectStop)(stop);
+          return;
+        }
+      }
+    }
+  };
+
+  const shouldRenderZoomHint =
+    showZoomHint && !effectiveHideBase && !activeSelection && viewportZoom < REGULAR_STOPS_MIN_ZOOM;
+
   return (
     <View style={styles.container} testID="map-canvas">
       <Map
@@ -177,6 +335,7 @@ function MapCanvasInner({
         mapStyle={OPENFREEMAP_LIBERTY_STYLE}
         attribution
         compass={false}
+        onRegionDidChange={handleRegionDidChange}
       >
         <Camera
           ref={cameraRef}
@@ -195,7 +354,7 @@ function MapCanvasInner({
           id="regular-stops-source"
           data={regularStopsGeoJson}
           cluster
-          clusterRadius={36}
+          clusterRadius={32}
           clusterMaxZoom={14}
           onPress={(e) => {
             void handleRegularStopsPress(e);
@@ -204,10 +363,11 @@ function MapCanvasInner({
           <Layer
             id="regular-stops-cluster-circle"
             type="circle"
+            minzoom={REGULAR_STOPS_MIN_ZOOM}
             filter={['has', 'point_count']}
             paint={{
               'circle-color': theme.stopCategory.stop,
-              'circle-radius': ['step', ['get', 'point_count'], 16, 15, 20, 50, 24],
+              'circle-radius': ['step', ['get', 'point_count'], 15, 15, 19, 50, 23],
               'circle-stroke-width': 2,
               'circle-stroke-color': theme.stopCategory.stopStroke,
             }}
@@ -216,6 +376,7 @@ function MapCanvasInner({
           <Layer
             id="regular-stops-cluster-count"
             type="symbol"
+            minzoom={REGULAR_STOPS_MIN_ZOOM}
             filter={['has', 'point_count']}
             layout={{
               'text-field': ['get', 'point_count_abbreviated'],
@@ -232,10 +393,11 @@ function MapCanvasInner({
           <Layer
             id="regular-stops-circle"
             type="circle"
+            minzoom={REGULAR_STOPS_MIN_ZOOM}
             filter={['!', ['has', 'point_count']]}
             paint={{
               'circle-color': theme.stopCategory.stop,
-              'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 4.5, 14, 6, 16, 7.5],
+              'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 5.5, 16, 8],
               'circle-stroke-width': 2,
               'circle-stroke-color': theme.stopCategory.stopStroke,
             }}
@@ -251,7 +413,7 @@ function MapCanvasInner({
           <Layer
             id="stops-brt-circle"
             type="circle"
-            minzoom={10}
+            minzoom={TI_BRT_MIN_ZOOM}
             filter={['==', ['get', 'category'], 'brt']}
             paint={{
               'circle-color': theme.stopCategory.brt,
@@ -264,7 +426,7 @@ function MapCanvasInner({
           <Layer
             id="stops-ti-circle"
             type="circle"
-            minzoom={10}
+            minzoom={TI_BRT_MIN_ZOOM}
             filter={['==', ['get', 'category'], 'ti']}
             paint={{
               'circle-color': theme.stopCategory.ti,
@@ -277,7 +439,7 @@ function MapCanvasInner({
           <Layer
             id="stops-ti-brt-label"
             type="symbol"
-            minzoom={11}
+            minzoom={TI_BRT_MIN_ZOOM}
             layout={{
               'text-field': ['get', 'stopName'],
               'text-font': ['Noto Sans Regular'],
@@ -294,6 +456,121 @@ function MapCanvasInner({
             }}
           />
         </GeoJSONSource>
+
+        {!activeSelection && !selectedItinerary && previewLineGeoJson ? (
+          <GeoJSONSource id="preview-route-source" data={previewLineGeoJson}>
+            <Layer
+              id="preview-route-line"
+              type="line"
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+              paint={{
+                'line-color': theme.accent.primary,
+                'line-width': 5,
+                'line-opacity': 0.9,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
+
+        {!activeSelection && !selectedItinerary && previewStopsGeoJson ? (
+          <GeoJSONSource
+            id="preview-route-stops-source"
+            data={previewStopsGeoJson}
+            cluster={false}
+            onPress={handlePreviewStopsPress}
+          >
+            <Layer
+              id="preview-route-stops-circle"
+              type="circle"
+              paint={{
+                'circle-color': theme.surface.card,
+                'circle-radius': ['case', ['boolean', ['get', 'isEndpoint'], false], 8, 5.5],
+                'circle-stroke-width': 2.5,
+                'circle-stroke-color': theme.accent.primary,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
+
+        {selectedItinerary && itineraryWalkGeoJson ? (
+          <GeoJSONSource id="itinerary-walk-source" data={itineraryWalkGeoJson}>
+            <Layer
+              id="itinerary-walk-line"
+              type="line"
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+              paint={{
+                'line-color': theme.walkLine,
+                'line-width': 3.5,
+                'line-dasharray': [2, 2],
+                'line-opacity': 0.9,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
+
+        {selectedItinerary && itineraryBusGeoJson ? (
+          <GeoJSONSource id="itinerary-bus-source" data={itineraryBusGeoJson}>
+            <Layer
+              id="itinerary-bus-line"
+              type="line"
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+              paint={{
+                'line-color': ['get', 'color'],
+                'line-width': 5.5,
+                'line-opacity': 0.95,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
+
+        {selectedItinerary && itineraryPointsGeoJson ? (
+          <GeoJSONSource id="itinerary-points-source" data={itineraryPointsGeoJson}>
+            <Layer
+              id="itinerary-points-circle"
+              type="circle"
+              paint={{
+                'circle-color': [
+                  'match',
+                  ['get', 'role'],
+                  'origin',
+                  theme.traffic.fluid,
+                  'destination',
+                  theme.stopCategory.brt,
+                  theme.stopCategory.ti,
+                ],
+                'circle-radius': ['case', ['boolean', ['get', 'isTi'], false], 9, 7],
+                'circle-stroke-width': 2.5,
+                'circle-stroke-color': theme.stopCategory.stopStroke,
+              }}
+            />
+            <Layer
+              id="itinerary-points-label"
+              type="symbol"
+              layout={{
+                'text-field': ['get', 'label'],
+                'text-font': ['Noto Sans Regular'],
+                'text-size': 11,
+                'text-offset': [0, 1.4],
+                'text-anchor': 'top',
+                'text-allow-overlap': true,
+              }}
+              paint={{
+                'text-color': theme.surface.textPrimary,
+                'text-halo-color': theme.surface.card,
+                'text-halo-width': 1.5,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
 
         {activeSelection && routeGeoJson ? (
           <GeoJSONSource id="focus-route-source" data={routeGeoJson}>
@@ -346,6 +623,12 @@ function MapCanvasInner({
           </GeoJSONSource>
         ) : null}
       </Map>
+
+      {shouldRenderZoomHint ? (
+        <View style={hintStyles.pill} pointerEvents="none" testID="zoom-hint-pill">
+          <Text style={hintStyles.text}>Aproxime o zoom para ver paradas, TIs e estações BRT</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
