@@ -4,12 +4,14 @@ import {
   Camera,
   type CameraRef,
   GeoJSONSource,
+  type GeoJSONSourceRef,
   Layer,
   Map,
   UserLocation,
 } from '@maplibre/maplibre-react-native';
 
 import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
+import { buildRegularStopsGeoJson, buildTiBrtGeoJson } from '@/domain/geo/stopsGeoJson';
 import type { FocusSelection, ShapePoint, Stop, TrackedBus } from '@/domain/models/transit';
 import type { CameraTarget } from '@/store/mapStore';
 import { useTheme } from '@/theme/useTheme';
@@ -35,6 +37,7 @@ function MapCanvasInner({
 }: MapCanvasProps) {
   const theme = useTheme();
   const cameraRef = useRef<CameraRef>(null);
+  const regularSourceRef = useRef<GeoJSONSourceRef>(null);
   const lastSeqRef = useRef<number>(0);
 
   useEffect(() => {
@@ -56,26 +59,8 @@ function MapCanvasInner({
     return map;
   }, [stops]);
 
-  const stopsGeoJson = useMemo<GeoJSON.FeatureCollection<GeoJSON.Point>>(
-    () => ({
-      type: 'FeatureCollection',
-      features: stops.map((s) => ({
-        type: 'Feature',
-        id: s.stopId,
-        geometry: {
-          type: 'Point',
-          coordinates: [s.stopLon, s.stopLat],
-        },
-        properties: {
-          stopId: s.stopId,
-          stopName: s.stopName,
-          category: s.stopCategory,
-          priority: s.stopCategory === 'ti' ? 3 : s.stopCategory === 'brt' ? 2 : 1,
-        },
-      })),
-    }),
-    [stops]
-  );
+  const regularStopsGeoJson = useMemo(() => buildRegularStopsGeoJson(stops), [stops]);
+  const tiBrtGeoJson = useMemo(() => buildTiBrtGeoJson(stops), [stops]);
 
   const routeGeoJson = useMemo<GeoJSON.FeatureCollection<GeoJSON.LineString> | null>(() => {
     if (!activeSelection || activeShape.length < 2) {
@@ -122,25 +107,59 @@ function MapCanvasInner({
     };
   }, [activeSelection, trackedBuses]);
 
-  const handleStopsPress = (event: unknown) => {
+  const handleRegularStopsPress = async (event: unknown) => {
     const evt = event as {
       nativeEvent?: { features?: GeoJSON.Feature[] };
       features?: GeoJSON.Feature[];
     };
     const features = evt.nativeEvent?.features ?? evt.features ?? [];
     for (const feature of features) {
-      const props = feature.properties as { stopId?: string; cluster?: boolean } | null | undefined;
+      const props = feature.properties as
+        | { stopId?: string; cluster?: boolean; cluster_id?: number }
+        | null
+        | undefined;
       if (props?.cluster) {
         const coords = (feature.geometry as GeoJSON.Point | undefined)?.coordinates;
         if (coords && coords.length >= 2) {
+          let targetZoom = 14.5;
+          if (typeof props.cluster_id === 'number' && regularSourceRef.current?.getClusterExpansionZoom) {
+            try {
+              const expansionZoom = await regularSourceRef.current.getClusterExpansionZoom(
+                props.cluster_id
+              );
+              if (Number.isFinite(expansionZoom)) {
+                targetZoom = Math.max(14.2, expansionZoom + 0.3);
+              }
+            } catch {
+              // Usa fallback 14.5
+            }
+          }
           cameraRef.current?.easeTo({
             center: [coords[0]!, coords[1]!],
-            zoom: 14.5,
+            zoom: targetZoom,
             duration: 350,
           });
         }
         return;
       }
+      if (props?.stopId) {
+        const stop = stopLookup.get(props.stopId);
+        if (stop) {
+          onSelectStop(stop);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleTiBrtPress = (event: unknown) => {
+    const evt = event as {
+      nativeEvent?: { features?: GeoJSON.Feature[] };
+      features?: GeoJSON.Feature[];
+    };
+    const features = evt.nativeEvent?.features ?? evt.features ?? [];
+    for (const feature of features) {
+      const props = feature.properties as { stopId?: string } | null | undefined;
       if (props?.stopId) {
         const stop = stopLookup.get(props.stopId);
         if (stop) {
@@ -172,27 +191,30 @@ function MapCanvasInner({
         <UserLocation />
 
         <GeoJSONSource
-          id="stops-source"
-          data={stopsGeoJson}
+          ref={regularSourceRef}
+          id="regular-stops-source"
+          data={regularStopsGeoJson}
           cluster
-          clusterRadius={45}
-          clusterMaxZoom={13}
-          onPress={handleStopsPress}
+          clusterRadius={36}
+          clusterMaxZoom={14}
+          onPress={(e) => {
+            void handleRegularStopsPress(e);
+          }}
         >
           <Layer
-            id="stops-cluster-circle"
+            id="regular-stops-cluster-circle"
             type="circle"
             filter={['has', 'point_count']}
             paint={{
-              'circle-color': theme.accent.primary,
-              'circle-radius': ['step', ['get', 'point_count'], 18, 10, 22, 30, 26],
+              'circle-color': theme.stopCategory.stop,
+              'circle-radius': ['step', ['get', 'point_count'], 16, 15, 20, 50, 24],
               'circle-stroke-width': 2,
               'circle-stroke-color': theme.stopCategory.stopStroke,
             }}
           />
 
           <Layer
-            id="stops-cluster-count"
+            id="regular-stops-cluster-count"
             type="symbol"
             filter={['has', 'point_count']}
             layout={{
@@ -200,30 +222,37 @@ function MapCanvasInner({
               'text-font': ['Noto Sans Regular'],
               'text-size': 12,
               'text-allow-overlap': true,
+              'text-ignore-placement': true,
             }}
             paint={{
-              'text-color': theme.accent.primaryText,
+              'text-color': theme.stopCategory.stopStroke,
             }}
           />
 
           <Layer
-            id="stops-common-circle"
+            id="regular-stops-circle"
             type="circle"
-            minzoom={13.5}
-            filter={['all', ['!', ['has', 'point_count']], ['==', ['get', 'category'], 'stop']]}
+            filter={['!', ['has', 'point_count']]}
             paint={{
               'circle-color': theme.stopCategory.stop,
-              'circle-radius': 6,
+              'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 4.5, 14, 6, 16, 7.5],
               'circle-stroke-width': 2,
               'circle-stroke-color': theme.stopCategory.stopStroke,
             }}
           />
+        </GeoJSONSource>
 
+        <GeoJSONSource
+          id="ti-brt-source"
+          data={tiBrtGeoJson}
+          cluster={false}
+          onPress={handleTiBrtPress}
+        >
           <Layer
             id="stops-brt-circle"
             type="circle"
-            minzoom={10.5}
-            filter={['all', ['!', ['has', 'point_count']], ['==', ['get', 'category'], 'brt']]}
+            minzoom={10}
+            filter={['==', ['get', 'category'], 'brt']}
             paint={{
               'circle-color': theme.stopCategory.brt,
               'circle-radius': 8,
@@ -235,8 +264,8 @@ function MapCanvasInner({
           <Layer
             id="stops-ti-circle"
             type="circle"
-            minzoom={10.5}
-            filter={['all', ['!', ['has', 'point_count']], ['==', ['get', 'category'], 'ti']]}
+            minzoom={10}
+            filter={['==', ['get', 'category'], 'ti']}
             paint={{
               'circle-color': theme.stopCategory.ti,
               'circle-radius': 10,
@@ -248,18 +277,15 @@ function MapCanvasInner({
           <Layer
             id="stops-ti-brt-label"
             type="symbol"
-            minzoom={11.5}
-            filter={[
-              'all',
-              ['!', ['has', 'point_count']],
-              ['in', ['get', 'category'], ['literal', ['ti', 'brt']]],
-            ]}
+            minzoom={11}
             layout={{
               'text-field': ['get', 'stopName'],
               'text-font': ['Noto Sans Regular'],
               'text-size': 11,
               'text-offset': [0, 1.5],
               'text-anchor': 'top',
+              'icon-allow-overlap': true,
+              'icon-ignore-placement': true,
             }}
             paint={{
               'text-color': theme.surface.textPrimary,
@@ -281,7 +307,7 @@ function MapCanvasInner({
               paint={{
                 'line-color': theme.accent.primary,
                 'line-width': 5,
-                'line-opacity': 0.9,
+                'line-opacity': 0.92,
               }}
             />
           </GeoJSONSource>
@@ -308,6 +334,7 @@ function MapCanvasInner({
                 'text-size': 11,
                 'text-rotate': ['get', 'bearing'],
                 'text-allow-overlap': true,
+                'text-ignore-placement': true,
                 'text-offset': [0, -1.6],
               }}
               paint={{

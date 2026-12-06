@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { RMR_BBOX, RMR_DEFAULT_CENTER } from '@/data/db/schema';
+import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { SearchResult, Stop } from '@/domain/models/transit';
 
@@ -60,7 +60,7 @@ export const useMapStore = create<MapState>((set, get) => ({
   setDbReady: (ready, error = null) => set({ isDbReady: ready, dbError: error }),
 
   loadStops: async (repo) => {
-    const stops = await repo.getStopsInBoundingBox(RMR_BBOX);
+    const stops = await repo.getAllStops();
     set({ stops, isDbReady: true, dbError: null });
   },
 

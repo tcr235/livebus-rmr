@@ -7,6 +7,7 @@ export interface Stop {
   stopLat: number;
   stopLon: number;
   locationType: number;
+  parentStation?: string | null;
   stopCategory: StopCategory;
 }
 
