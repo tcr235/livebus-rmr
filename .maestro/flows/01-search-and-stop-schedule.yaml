@@ -1,0 +1,37 @@
+appId: com.busaormr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 15000
+- tapOn:
+    id: "search-input"
+- inputText: "TI Rio Doce"
+- extendedWaitUntil:
+    visible:
+      id: "search-result-0"
+    timeout: 5000
+- tapOn:
+    id: "search-result-0"
+- extendedWaitUntil:
+    visible:
+      id: "stop-sheet-title"
+    timeout: 10000
+- assertVisible:
+    id: "stop-sheet-category-badge"
+- assertVisible: "TI Rio Doce"
+- extendedWaitUntil:
+    visible:
+      id: "line-filter-chip-2920"
+    timeout: 8000
+- tapOn:
+    id: "line-filter-chip-2920"
+- extendedWaitUntil:
+    visible:
+      id: "arrival-card-2920"
+    timeout: 8000
