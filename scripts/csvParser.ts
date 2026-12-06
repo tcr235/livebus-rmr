@@ -1,6 +1,13 @@
+import fs from 'node:fs';
+import readline from 'node:readline';
+
 export type CsvRow = Record<string, string>;
 
-function splitCsvLine(line: string): string[] {
+export function splitCsvLine(line: string): string[] {
+  if (!line.includes('"')) {
+    return line.split(',').map((v) => v.trim());
+  }
+
   const fields: string[] = [];
   let current = '';
   let inQuotes = false;
@@ -54,4 +61,91 @@ export function parseCsv(content: string): CsvRow[] {
   }
 
   return rows;
+}
+
+export async function streamCsvFile(
+  filePath: string,
+  onRow: (row: CsvRow) => void | Promise<void>
+): Promise<void> {
+  if (!fs.existsSync(filePath)) {
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath, { encoding: 'utf8', highWaterMark: 256 * 1024 });
+  const rl = readline.createInterface({
+    input: stream,
+    crlfDelay: Infinity,
+  });
+
+  let headers: string[] | null = null;
+
+  try {
+    for await (const rawLine of rl) {
+      const line = !headers && rawLine.charCodeAt(0) === 0xfeff ? rawLine.slice(1) : rawLine;
+      if (!line || line.trim().length === 0) {
+        continue;
+      }
+
+      const values = splitCsvLine(line);
+      if (!headers) {
+        headers = values.map((h) => h.trim());
+        continue;
+      }
+
+      const row: CsvRow = {};
+      for (let i = 0; i < headers.length; i += 1) {
+        const key = headers[i];
+        if (key) {
+          row[key] = values[i] ?? '';
+        }
+      }
+      await onRow(row);
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+}
+
+export async function streamCsvFast(
+  filePath: string,
+  onRow: (cols: string[], colIndex: Record<string, number>) => void
+): Promise<void> {
+  if (!fs.existsSync(filePath)) {
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath, { encoding: 'utf8', highWaterMark: 256 * 1024 });
+  const rl = readline.createInterface({
+    input: stream,
+    crlfDelay: Infinity,
+  });
+
+  let colIndex: Record<string, number> | null = null;
+
+  try {
+    for await (const rawLine of rl) {
+      const line = !colIndex && rawLine.charCodeAt(0) === 0xfeff ? rawLine.slice(1) : rawLine;
+      if (!line || line.length === 0) {
+        continue;
+      }
+
+      const values = splitCsvLine(line);
+      if (!colIndex) {
+        colIndex = {};
+        for (let i = 0; i < values.length; i += 1) {
+          const name = values[i]?.trim();
+          if (name) {
+            colIndex[name] = i;
+          }
+        }
+        continue;
+      }
+
+      onRow(values, colIndex);
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
 }

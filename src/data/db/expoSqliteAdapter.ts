@@ -36,8 +36,29 @@ class ExpoSqliteExecutor implements SqliteExecutor {
   }
 }
 
+export interface BundledDbSyncAdapter {
+  targetVersion: string;
+  hasTargetDb: () => boolean;
+  readInstalledVersion: () => Promise<string | null>;
+  importBundledDb: () => Promise<void>;
+  writeInstalledVersion: (version: string) => void;
+}
+
+export async function syncBundledTransitDbVersion(
+  adapter: BundledDbSyncAdapter
+): Promise<{ replaced: boolean; version: string }> {
+  const installed = (await adapter.readInstalledVersion())?.trim() ?? '';
+  const shouldOverwrite = !adapter.hasTargetDb() || installed !== adapter.targetVersion;
+  if (!shouldOverwrite) {
+    return { replaced: false, version: adapter.targetVersion };
+  }
+  await adapter.importBundledDb();
+  adapter.writeInstalledVersion(adapter.targetVersion);
+  return { replaced: true, version: adapter.targetVersion };
+}
+
 async function ensureBundledTransitDbCopied(): Promise<void> {
-  const targetVersion = String(Constants.expoConfig?.extra?.dbVersion ?? '1.0.0');
+  const targetVersion = String(Constants.expoConfig?.extra?.dbVersion ?? '2.0.0');
   const sqliteDir = new Directory(Paths.document, 'SQLite');
   if (!sqliteDir.exists) {
     sqliteDir.create({ intermediates: true, idempotent: true });
@@ -46,23 +67,21 @@ async function ensureBundledTransitDbCopied(): Promise<void> {
   const targetDbFile = new File(sqliteDir, TRANSIT_DB_NAME);
   const versionFile = new File(sqliteDir, DB_VERSION_FILENAME);
 
-  let currentVersion = '';
-  if (versionFile.exists) {
-    currentVersion = await versionFile.text();
-  }
-
-  const shouldOverwrite = !targetDbFile.exists || currentVersion.trim() !== targetVersion;
-  if (!shouldOverwrite) {
-    return;
-  }
-
-  const dbAssetModule = require('../../../assets/db/rmr-transit.db') as number;
-  await SQLite.importDatabaseFromAssetAsync(TRANSIT_DB_NAME, {
-    assetId: dbAssetModule,
-    forceOverwrite: true,
+  await syncBundledTransitDbVersion({
+    targetVersion,
+    hasTargetDb: () => targetDbFile.exists,
+    readInstalledVersion: async () => (versionFile.exists ? versionFile.text() : null),
+    importBundledDb: async () => {
+      const dbAssetModule = require('../../../assets/db/rmr-transit.db') as number;
+      await SQLite.importDatabaseFromAssetAsync(TRANSIT_DB_NAME, {
+        assetId: dbAssetModule,
+        forceOverwrite: true,
+      });
+    },
+    writeInstalledVersion: (version) => {
+      versionFile.write(version);
+    },
   });
-
-  versionFile.write(targetVersion);
 }
 
 export async function openExpoTransitExecutor(): Promise<SqliteExecutor> {

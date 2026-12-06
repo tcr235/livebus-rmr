@@ -9,6 +9,7 @@ import { haversineDistanceMeters } from '../src/domain/geo/haversine';
 import { formatSecondsToGtfsTime } from '../src/domain/gtfs/time';
 
 import { ingestGtfsZipToSqlite } from './gtfs-ingest-lib';
+import { enrichPolylineWithOsrm } from './osrmShapeEnricher';
 
 interface SeedStop {
   id: string;
@@ -214,7 +215,27 @@ function interpolateIntermediatePoints(
   return pts;
 }
 
-export function generateSeedZip(zipPath: string): void {
+function closestDistanceAlongPolyline(
+  stop: SeedStop,
+  vertices: readonly { lat: number; lon: number; distTraveled: number }[]
+): number {
+  let bestDistMeters = Infinity;
+  let bestCumDist = 0;
+  for (const v of vertices) {
+    const d = haversineDistanceMeters(stop.lat, stop.lon, v.lat, v.lon);
+    if (d < bestDistMeters) {
+      bestDistMeters = d;
+      bestCumDist = v.distTraveled;
+    }
+  }
+  return Math.round(bestCumDist);
+}
+
+export async function generateSeedZip(
+  zipPath: string,
+  options: { useOsrm?: boolean } = {}
+): Promise<void> {
+  const useOsrm = options.useOsrm ?? false;
   const stopMap = new Map<string, SeedStop>();
   for (const s of STOPS) {
     stopMap.set(s.id, s);
@@ -227,6 +248,7 @@ export function generateSeedZip(zipPath: string): void {
     s.lat,
     s.lon,
     s.locationType ?? 0,
+    '',
   ]);
 
   const routesRows = ROUTE_DEFS.map((r) => [
@@ -244,7 +266,6 @@ export function generateSeedZip(zipPath: string): void {
     ['SUNDAY', 0, 0, 0, 0, 0, 0, 1, '20250101', '20281231'],
   ];
 
-  // Exceção de feriado de exemplo (Natal 2026 operando grade de domingo)
   const calendarDatesRows: (string | number)[][] = [
     ['WEEKDAY', '20261225', 2],
     ['SUNDAY', '20261225', 1],
@@ -254,42 +275,52 @@ export function generateSeedZip(zipPath: string): void {
   const tripsRows: (string | number)[][] = [];
   const stopTimesRows: (string | number)[][] = [];
 
-  const shapeCumulativeStopDist = new Map<string, number[]>();
-
   for (const route of ROUTE_DEFS) {
     for (const dir of [0, 1] as const) {
       const orderedIds = dir === 0 ? route.stopIds : [...route.stopIds].reverse();
       const shapeId = `SH_${route.routeId}_D${dir}`;
       const stopDistances: number[] = [];
 
-      let seq = 1;
-      let totalDist = 0;
-      let prevLat: number | null = null;
-      let prevLon: number | null = null;
-
-      for (let i = 0; i < orderedIds.length; i += 1) {
-        const stop = stopMap.get(orderedIds[i]!)!;
-        if (prevLat !== null && prevLon !== null) {
-          totalDist += haversineDistanceMeters(prevLat, prevLon, stop.lat, stop.lon);
+      if (useOsrm) {
+        const waypoints = orderedIds.map((id) => {
+          const s = stopMap.get(id)!;
+          return { lat: s.lat, lon: s.lon };
+        });
+        const enriched = await enrichPolylineWithOsrm(waypoints);
+        enriched.forEach((pt, idx) => {
+          shapesRows.push([shapeId, pt.lat, pt.lon, idx + 1, Math.round(pt.distTraveled)]);
+        });
+        for (const id of orderedIds) {
+          stopDistances.push(closestDistanceAlongPolyline(stopMap.get(id)!, enriched));
         }
-        shapesRows.push([shapeId, stop.lat, stop.lon, seq++, Math.round(totalDist)]);
-        stopDistances.push(Math.round(totalDist));
-        prevLat = stop.lat;
-        prevLon = stop.lon;
+      } else {
+        let seq = 1;
+        let totalDist = 0;
+        let prevLat: number | null = null;
+        let prevLon: number | null = null;
 
-        if (i < orderedIds.length - 1) {
-          const nextStop = stopMap.get(orderedIds[i + 1]!)!;
-          const mids = interpolateIntermediatePoints(stop, nextStop, 3);
-          for (const m of mids) {
-            totalDist += haversineDistanceMeters(prevLat, prevLon, m.lat, m.lon);
-            shapesRows.push([shapeId, m.lat, m.lon, seq++, Math.round(totalDist)]);
-            prevLat = m.lat;
-            prevLon = m.lon;
+        for (let i = 0; i < orderedIds.length; i += 1) {
+          const stop = stopMap.get(orderedIds[i]!)!;
+          if (prevLat !== null && prevLon !== null) {
+            totalDist += haversineDistanceMeters(prevLat, prevLon, stop.lat, stop.lon);
+          }
+          shapesRows.push([shapeId, stop.lat, stop.lon, seq++, Math.round(totalDist)]);
+          stopDistances.push(Math.round(totalDist));
+          prevLat = stop.lat;
+          prevLon = stop.lon;
+
+          if (i < orderedIds.length - 1) {
+            const nextStop = stopMap.get(orderedIds[i + 1]!)!;
+            const mids = interpolateIntermediatePoints(stop, nextStop, 3);
+            for (const m of mids) {
+              totalDist += haversineDistanceMeters(prevLat, prevLon, m.lat, m.lon);
+              shapesRows.push([shapeId, m.lat, m.lon, seq++, Math.round(totalDist)]);
+              prevLat = m.lat;
+              prevLon = m.lon;
+            }
           }
         }
       }
-
-      shapeCumulativeStopDist.set(shapeId, stopDistances);
 
       const segMinutes = dir === 0 ? route.segmentMinutes : [...route.segmentMinutes].reverse();
       const headsign = dir === 0 ? route.headsignOut : route.headsignIn;
@@ -324,7 +355,10 @@ export function generateSeedZip(zipPath: string): void {
   zip.addFile(
     'stops.txt',
     Buffer.from(
-      buildCsv(['stop_id', 'stop_code', 'stop_name', 'stop_lat', 'stop_lon', 'location_type'], stopsRows),
+      buildCsv(
+        ['stop_id', 'stop_code', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'parent_station'],
+        stopsRows
+      ),
       'utf8'
     )
   );
@@ -383,14 +417,18 @@ export function generateSeedZip(zipPath: string): void {
   zip.writeZip(zipPath);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const outputDbPath = path.resolve(process.cwd(), 'assets/db/rmr-transit.db');
   const tempZipPath = path.join(os.tmpdir(), `rmr-seed-${Date.now()}.zip`);
 
   try {
-    generateSeedZip(tempZipPath);
-    const summary = ingestGtfsZipToSqlite(tempZipPath, outputDbPath, RMR_BBOX, 'rmr-dev-seed');
-    console.log('Banco seed Recife/Olinda gerado e validado:', summary);
+    await generateSeedZip(tempZipPath, { useOsrm: true });
+    const summary = await ingestGtfsZipToSqlite(tempZipPath, outputDbPath, {
+      bbox: RMR_BBOX,
+      sourceLabel: 'rmr-dev-seed-osrm',
+      enrichSparseShapes: false,
+    });
+    console.log('Banco seed Recife/Olinda (OSRM) gerado e validado:', summary);
   } finally {
     if (fs.existsSync(tempZipPath)) {
       fs.unlinkSync(tempZipPath);
@@ -399,5 +437,5 @@ function main(): void {
 }
 
 if (require.main === module) {
-  main();
+  void main();
 }

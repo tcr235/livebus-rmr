@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { RMR_BBOX } from '../src/data/db/schema';
@@ -10,11 +9,13 @@ const GRANDE_RECIFE_GTFS_PAGE = 'https://www.granderecife.pe.gov.br/transporte/g
 interface CliOptions {
   input?: string;
   output: string;
+  enrichSparseShapes: boolean;
 }
 
 function parseCliArgs(argv: string[]): CliOptions {
   const options: CliOptions = {
     output: path.resolve(process.cwd(), 'assets/db/rmr-transit.db'),
+    enrichSparseShapes: true,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -25,10 +26,25 @@ function parseCliArgs(argv: string[]): CliOptions {
     } else if (arg === '--output' && argv[i + 1]) {
       options.output = path.resolve(process.cwd(), argv[i + 1]!);
       i += 1;
+    } else if (arg === '--no-osrm') {
+      options.enrichSparseShapes = false;
     }
   }
 
   return options;
+}
+
+function findLocalRawGtfsZip(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'data/raw/gtfs-grande-recife.zip'),
+    path.resolve(process.cwd(), 'data/raw/gtfs.zip'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 async function fetchWithTimeout(url: string, timeoutMs = 15000): Promise<Response> {
@@ -70,34 +86,37 @@ async function downloadGrandeRecifeGtfs(destZipPath: string): Promise<void> {
     zipBuffer = Buffer.from(await zipRes.arrayBuffer());
   }
 
+  fs.mkdirSync(path.dirname(destZipPath), { recursive: true });
   fs.writeFileSync(destZipPath, zipBuffer);
 }
 
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
-  let zipPath = args.input;
-  let tempZipPath: string | null = null;
+  let zipPath = args.input ?? findLocalRawGtfsZip() ?? undefined;
 
   try {
     if (!zipPath) {
-      tempZipPath = path.join(os.tmpdir(), `grande-recife-gtfs-${Date.now()}.zip`);
-      await downloadGrandeRecifeGtfs(tempZipPath);
-      zipPath = tempZipPath;
+      const downloadedPath = path.resolve(process.cwd(), 'data/raw/gtfs-grande-recife.zip');
+      await downloadGrandeRecifeGtfs(downloadedPath);
+      zipPath = downloadedPath;
+    } else {
+      console.log(`Ingerindo arquivo GTFS local: ${zipPath}`);
     }
 
-    const summary = ingestGtfsZipToSqlite(zipPath, args.output, RMR_BBOX, 'grande-recife-gtfs');
+    const summary = await ingestGtfsZipToSqlite(zipPath, args.output, {
+      bbox: RMR_BBOX,
+      sourceLabel: 'grande-recife-gtfs',
+      enrichSparseShapes: args.enrichSparseShapes,
+      compactTripIds: true,
+    });
     console.log('Ingestão GTFS concluída com sucesso:', summary);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Falha na ingestão GTFS: ${message}`);
     console.error(
-      'Dica: use `pnpm gtfs:update -- --input /caminho/gtfs.zip` ou `pnpm gtfs:seed` para banco dev realista.'
+      'Dica: salve o GTFS em data/raw/gtfs-grande-recife.zip ou use `pnpm gtfs:seed` para banco dev.'
     );
     process.exitCode = 1;
-  } finally {
-    if (tempZipPath && fs.existsSync(tempZipPath)) {
-      fs.unlinkSync(tempZipPath);
-    }
   }
 }
 

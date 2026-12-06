@@ -33,6 +33,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     '@maplibre/maplibre-react-native',
   ],
   extra: {
-    dbVersion: '1.0.0',
+    dbVersion: '2.0.0',
   },
 });
