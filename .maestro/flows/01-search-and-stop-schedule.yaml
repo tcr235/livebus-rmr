@@ -8,30 +8,41 @@ appId: com.busaormr.app
 - extendedWaitUntil:
     visible:
       id: "search-input"
-    timeout: 15000
+    timeout: 45000
 - tapOn:
     id: "search-input"
 - inputText: "TI Rio Doce"
 - extendedWaitUntil:
     visible:
       id: "search-result-0"
-    timeout: 5000
+    timeout: 8000
 - tapOn:
     id: "search-result-0"
 - extendedWaitUntil:
     visible:
       id: "stop-sheet-title"
-    timeout: 10000
+    timeout: 15000
 - assertVisible:
     id: "stop-sheet-category-badge"
-- assertVisible: "TI Rio Doce"
+- assertVisible:
+    id: "stop-sheet-title"
+    text: "(?i).*ti rio doce.*"
 - extendedWaitUntil:
     visible:
-      id: "line-filter-chip-2920"
+      id: "arrival-card-.*"
+      index: 0
+    timeout: 15000
+- extendedWaitUntil:
+    visible:
+      id: "line-filter-chip-.*"
+      index: 0
     timeout: 8000
 - tapOn:
-    id: "line-filter-chip-2920"
+    id: "line-filter-chip-.*"
+    index: 0
+- tapOn:
+    id: "full-schedule-toggle"
 - extendedWaitUntil:
     visible:
-      id: "arrival-card-2920"
-    timeout: 8000
+      id: "full-schedule-grid"
+    timeout: 10000

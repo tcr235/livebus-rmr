@@ -39,8 +39,12 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     const transitDbPath = path.join(tempDir, 'transit.db');
     const userDbPath = path.join(tempDir, 'user.db');
 
-    generateSeedZip(zipPath);
-    ingestGtfsZipToSqlite(zipPath, transitDbPath, RMR_BBOX, 'ui-test-seed');
+    await generateSeedZip(zipPath, { useOsrm: false });
+    await ingestGtfsZipToSqlite(zipPath, transitDbPath, {
+      bbox: RMR_BBOX,
+      sourceLabel: 'ui-test-seed',
+      enrichSparseShapes: false,
+    });
 
     transitExecutor = new NodeSqliteExecutor(transitDbPath, { readonly: true });
     userExecutor = new NodeSqliteExecutor(userDbPath);
@@ -150,7 +154,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     expect(useFocusTrackingStore.getState().activeShape).toEqual([]);
   });
 
-  it('permite abrir parada ao tocar diretamente na camada MapLibre GeoJSONSource', async () => {
+  it('permite abrir parada ao tocar nas fontes MapLibre ti-brt-source e regular-stops-source', async () => {
     const screen = await render(
       <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
         <MainMapScreen
@@ -165,8 +169,8 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
     });
 
-    const stopsSource = await screen.findByTestId('stops-source');
-    await fireEvent.press(stopsSource, {
+    const tiBrtSource = await screen.findByTestId('ti-brt-source');
+    await fireEvent.press(tiBrtSource, {
       nativeEvent: {
         features: [
           {
@@ -182,5 +186,23 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.getByTestId('stop-sheet-title')).toHaveTextContent('Estação BRT Tacaruna');
     });
     expect(screen.getByTestId('stop-sheet-category-badge')).toHaveTextContent('BRT');
+
+    const regularStopsSource = await screen.findByTestId('regular-stops-source');
+    await fireEvent.press(regularStopsSource, {
+      nativeEvent: {
+        features: [
+          {
+            type: 'Feature',
+            properties: { stopId: 'STOP_DERBY_PRACA' },
+            geometry: { type: 'Point', coordinates: [-34.8989, -8.0545] },
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stop-sheet-title')).toHaveTextContent('Praça do Derby');
+    });
+    expect(screen.getByTestId('stop-sheet-category-badge')).toHaveTextContent('Parada');
   });
 });

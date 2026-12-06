@@ -5,6 +5,9 @@ interface MockSourceProps extends ViewProps {
   id?: string;
   data?: unknown;
   shape?: unknown;
+  cluster?: boolean;
+  clusterRadius?: number;
+  clusterMaxZoom?: number;
   onPress?: (event: { features: unknown[] }) => void;
   children?: React.ReactNode;
 }
@@ -32,12 +35,21 @@ export const Camera = React.forwardRef(
 );
 Camera.displayName = 'MockCamera';
 
-export const GeoJSONSource = ({ id, children, onPress, ...rest }: MockSourceProps) => (
-  // @ts-expect-error Mock View encaminha onPress com features em testes RNTL
-  <View testID={id ?? 'maplibre-geojson-source'} onPress={onPress} {...rest}>
-    {children}
-  </View>
+export const GeoJSONSource = React.forwardRef(
+  ({ id, children, onPress, ...rest }: MockSourceProps, ref: React.Ref<Record<string, unknown>>) => {
+    React.useImperativeHandle(ref, () => ({
+      getClusterExpansionZoom: jest.fn(async () => 14.5),
+      getData: jest.fn(async () => ({ type: 'FeatureCollection', features: [] })),
+    }));
+    return (
+      // @ts-expect-error Mock View encaminha onPress com features em testes RNTL
+      <View testID={id ?? 'maplibre-geojson-source'} onPress={onPress} {...rest}>
+        {children}
+      </View>
+    );
+  }
 );
+GeoJSONSource.displayName = 'MockGeoJSONSource';
 
 export const ShapeSource = GeoJSONSource;
 

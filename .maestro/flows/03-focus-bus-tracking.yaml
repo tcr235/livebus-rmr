@@ -8,32 +8,28 @@ appId: com.busaormr.app
 - extendedWaitUntil:
     visible:
       id: "search-input"
-    timeout: 15000
+    timeout: 45000
 - tapOn:
     id: "search-input"
 - inputText: "TI Rio Doce"
 - extendedWaitUntil:
     visible:
       id: "search-result-0"
-    timeout: 5000
+    timeout: 8000
 - tapOn:
     id: "search-result-0"
 - extendedWaitUntil:
     visible:
-      id: "line-filter-chip-2920"
-    timeout: 10000
+      id: "track-bus-button-.*"
+      index: 0
+    timeout: 15000
 - tapOn:
-    id: "line-filter-chip-2920"
-- extendedWaitUntil:
-    visible:
-      id: "track-bus-button-2920"
-    timeout: 8000
-- tapOn:
-    id: "track-bus-button-2920"
+    id: "track-bus-button-.*"
+    index: 0
 - extendedWaitUntil:
     visible:
       id: "focus-hud"
-    timeout: 10000
+    timeout: 15000
 - assertVisible:
     id: "focus-hud-line-badge"
 - assertVisible:

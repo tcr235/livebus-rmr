@@ -23,8 +23,12 @@ describe('TransitRepository & FavoritesRepository (SQLite Real)', () => {
     const transitDbPath = path.join(tempDir, 'transit.db');
     const userDbPath = path.join(tempDir, 'user.db');
 
-    generateSeedZip(zipPath);
-    ingestGtfsZipToSqlite(zipPath, transitDbPath, RMR_BBOX, 'test-seed');
+    await generateSeedZip(zipPath, { useOsrm: false });
+    await ingestGtfsZipToSqlite(zipPath, transitDbPath, {
+      bbox: RMR_BBOX,
+      sourceLabel: 'test-seed',
+      enrichSparseShapes: false,
+    });
 
     transitExecutor = new NodeSqliteExecutor(transitDbPath, { readonly: true });
     userExecutor = new NodeSqliteExecutor(userDbPath);
