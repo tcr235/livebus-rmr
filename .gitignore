@@ -28,10 +28,11 @@ ios/
 .env.*.local
 !.env.example
 
-# Dados brutos e caches locais de ingestão GTFS (ancorado na raiz para não ignorar src/data/)
+# Dados brutos, caches locais e banco SQLite oficial (> 50 MB, gerado via pnpm gtfs:update)
 /data/
 /data/raw/
 /data/cache/
+assets/db/rmr-transit.db
 
 # Pastas locais de ferramentas e IDEs
 .qodo/
