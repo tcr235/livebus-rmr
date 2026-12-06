@@ -1,0 +1,573 @@
+import { resolveActiveServiceIds } from '@/domain/gtfs/calendar';
+import { formatSecondsToHHMM, getRecifeServiceContexts } from '@/domain/gtfs/time';
+import type {
+  Arrival,
+  BoundingBox,
+  CalendarDateEntry,
+  CalendarEntry,
+  Route,
+  ScheduleEntry,
+  SearchResult,
+  ShapePoint,
+  Stop,
+  StopCategory,
+  StopTime,
+  Trip,
+} from '@/domain/models/transit';
+
+import type { SqliteExecutor } from './sqliteExecutor';
+
+interface StopRow {
+  stop_id: string;
+  stop_code: string | null;
+  stop_name: string;
+  stop_lat: number;
+  stop_lon: number;
+  location_type: number;
+  stop_category: StopCategory;
+}
+
+interface RouteRow {
+  route_id: string;
+  route_short_name: string;
+  route_long_name: string;
+  route_type: number;
+  route_color: string | null;
+  route_text_color: string | null;
+}
+
+interface CalendarRow {
+  service_id: string;
+  monday: number;
+  tuesday: number;
+  wednesday: number;
+  thursday: number;
+  friday: number;
+  saturday: number;
+  sunday: number;
+  start_date: string;
+  end_date: string;
+}
+
+interface CalendarDateRow {
+  service_id: string;
+  date: string;
+  exception_type: number;
+}
+
+interface ArrivalRow {
+  trip_id: string;
+  route_id: string;
+  route_short_name: string;
+  route_long_name: string;
+  trip_headsign: string;
+  direction_id: number;
+  shape_id: string | null;
+  stop_id: string;
+  stop_sequence: number;
+  arrival_seconds: number;
+  departure_seconds: number;
+}
+
+interface ShapeRow {
+  shape_id: string;
+  shape_pt_lat: number;
+  shape_pt_lon: number;
+  shape_pt_sequence: number;
+  shape_dist_traveled: number | null;
+}
+
+interface StopTimeRow {
+  trip_id: string;
+  stop_id: string;
+  arrival_seconds: number;
+  departure_seconds: number;
+  stop_sequence: number;
+  shape_dist_traveled: number | null;
+}
+
+interface CandidateTripRow {
+  trip_id: string;
+  route_id: string;
+  service_id: string;
+  trip_headsign: string;
+  direction_id: number;
+  shape_id: string | null;
+  target_arrival_seconds: number;
+  target_stop_sequence: number;
+}
+
+export interface ActiveTripWithStops {
+  trip: Trip;
+  effectiveNowSeconds: number;
+  targetStopTime: StopTime;
+  stopTimes: StopTime[];
+  stopCoords: Map<string, { lat: number; lon: number }>;
+}
+
+function mapStopRow(row: StopRow): Stop {
+  return {
+    stopId: row.stop_id,
+    stopCode: row.stop_code,
+    stopName: row.stop_name,
+    stopLat: row.stop_lat,
+    stopLon: row.stop_lon,
+    locationType: row.location_type,
+    stopCategory: row.stop_category,
+  };
+}
+
+function mapRouteRow(row: RouteRow): Route {
+  return {
+    routeId: row.route_id,
+    routeShortName: row.route_short_name,
+    routeLongName: row.route_long_name,
+    routeType: row.route_type,
+    routeColor: row.route_color,
+    routeTextColor: row.route_text_color,
+  };
+}
+
+function placeholders(count: number): string {
+  return Array.from({ length: count }, () => '?').join(', ');
+}
+
+export class TransitRepository {
+  constructor(private readonly db: SqliteExecutor) {}
+
+  async getAllStops(): Promise<Stop[]> {
+    const rows = await this.db.getAllAsync<StopRow>(
+      `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, stop_category
+       FROM stops
+       ORDER BY CASE stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END, stop_name ASC`
+    );
+    return rows.map(mapStopRow);
+  }
+
+  async getStopsInBoundingBox(bbox: BoundingBox): Promise<Stop[]> {
+    const rows = await this.db.getAllAsync<StopRow>(
+      `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, stop_category
+       FROM stops
+       WHERE stop_lat BETWEEN ? AND ?
+         AND stop_lon BETWEEN ? AND ?
+       ORDER BY CASE stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END, stop_name ASC`,
+      [bbox.minLat, bbox.maxLat, bbox.minLon, bbox.maxLon]
+    );
+    return rows.map(mapStopRow);
+  }
+
+  async getStopById(stopId: string): Promise<Stop | null> {
+    const row = await this.db.getFirstAsync<StopRow>(
+      `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, stop_category
+       FROM stops
+       WHERE stop_id = ?`,
+      [stopId]
+    );
+    return row ? mapStopRow(row) : null;
+  }
+
+  async searchStopsAndRoutes(query: string, limit = 16): Promise<SearchResult[]> {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      const topStops = await this.db.getAllAsync<StopRow>(
+        `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, stop_category
+         FROM stops
+         WHERE stop_category IN ('ti', 'brt')
+         ORDER BY CASE stop_category WHEN 'ti' THEN 0 ELSE 1 END, stop_name ASC
+         LIMIT ?`,
+        [limit]
+      );
+      return topStops.map((row) => ({ kind: 'stop', stop: mapStopRow(row) }));
+    }
+
+    const pattern = `%${trimmed}%`;
+    const exactUpper = trimmed.toUpperCase();
+
+    const [stopRows, routeRows] = await Promise.all([
+      this.db.getAllAsync<StopRow>(
+        `SELECT stop_id, stop_code, stop_name, stop_lat, stop_lon, location_type, stop_category
+         FROM stops
+         WHERE stop_name LIKE ? OR COALESCE(stop_code, '') LIKE ?
+         ORDER BY
+           CASE WHEN UPPER(stop_name) LIKE ? THEN 0 ELSE 1 END,
+           CASE stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END,
+           stop_name ASC
+         LIMIT ?`,
+        [pattern, pattern, `${exactUpper}%`, limit]
+      ),
+      this.db.getAllAsync<RouteRow>(
+        `SELECT route_id, route_short_name, route_long_name, route_type, route_color, route_text_color
+         FROM routes
+         WHERE route_short_name LIKE ? OR route_long_name LIKE ?
+         ORDER BY
+           CASE WHEN UPPER(route_short_name) = ? THEN 0 ELSE 1 END,
+           route_short_name ASC
+         LIMIT ?`,
+        [pattern, pattern, exactUpper, Math.ceil(limit / 2)]
+      ),
+    ]);
+
+    const routeResults: SearchResult[] = [];
+    for (const r of routeRows) {
+      const primaryRow = await this.db.getFirstAsync<StopRow>(
+        `SELECT s.stop_id, s.stop_code, s.stop_name, s.stop_lat, s.stop_lon, s.location_type, s.stop_category
+         FROM stop_times st
+         JOIN trips t ON t.trip_id = st.trip_id
+         JOIN stops s ON s.stop_id = st.stop_id
+         WHERE t.route_id = ?
+         ORDER BY CASE s.stop_category WHEN 'ti' THEN 0 WHEN 'brt' THEN 1 ELSE 2 END, st.stop_sequence ASC
+         LIMIT 1`,
+        [r.route_id]
+      );
+      if (primaryRow) {
+        routeResults.push({
+          kind: 'route',
+          route: mapRouteRow(r),
+          primaryStop: mapStopRow(primaryRow),
+        });
+      }
+    }
+
+    const exactRouteMatches = routeResults.filter(
+      (res) => res.kind === 'route' && res.route.routeShortName.toUpperCase() === exactUpper
+    );
+    const otherRouteMatches = routeResults.filter(
+      (res) => res.kind === 'route' && res.route.routeShortName.toUpperCase() !== exactUpper
+    );
+    const stopResults: SearchResult[] = stopRows.map((row) => ({
+      kind: 'stop',
+      stop: mapStopRow(row),
+    }));
+
+    return [...exactRouteMatches, ...stopResults, ...otherRouteMatches].slice(0, limit);
+  }
+
+  async getRoutesForStop(stopId: string): Promise<Route[]> {
+    const rows = await this.db.getAllAsync<RouteRow>(
+      `SELECT DISTINCT r.route_id, r.route_short_name, r.route_long_name, r.route_type, r.route_color, r.route_text_color
+       FROM stop_times st
+       JOIN trips t ON t.trip_id = st.trip_id
+       JOIN routes r ON r.route_id = t.route_id
+       WHERE st.stop_id = ?
+       ORDER BY CAST(r.route_short_name AS INTEGER) ASC, r.route_short_name ASC`,
+      [stopId]
+    );
+    return rows.map(mapRouteRow);
+  }
+
+  private async loadCalendarData(): Promise<{
+    calendars: CalendarEntry[];
+    calendarDates: CalendarDateEntry[];
+  }> {
+    const [calRows, calDateRows] = await Promise.all([
+      this.db.getAllAsync<CalendarRow>(
+        'SELECT service_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, start_date, end_date FROM calendar'
+      ),
+      this.db.getAllAsync<CalendarDateRow>(
+        'SELECT service_id, date, exception_type FROM calendar_dates'
+      ),
+    ]);
+
+    return {
+      calendars: calRows.map((c) => ({
+        serviceId: c.service_id,
+        monday: c.monday,
+        tuesday: c.tuesday,
+        wednesday: c.wednesday,
+        thursday: c.thursday,
+        friday: c.friday,
+        saturday: c.saturday,
+        sunday: c.sunday,
+        startDate: c.start_date,
+        endDate: c.end_date,
+      })),
+      calendarDates: calDateRows.map((cd) => ({
+        serviceId: cd.service_id,
+        date: cd.date,
+        exceptionType: cd.exception_type,
+      })),
+    };
+  }
+
+  async getUpcomingArrivalsForStop(
+    stopId: string,
+    now: Date,
+    options?: { routeIds?: readonly string[]; windowMinutes?: number; limit?: number }
+  ): Promise<Arrival[]> {
+    const windowSeconds = (options?.windowMinutes ?? 90) * 60;
+    const limit = options?.limit ?? 30;
+    const routeIds = options?.routeIds?.filter(Boolean) ?? [];
+
+    const contexts = getRecifeServiceContexts(now);
+    const { calendars, calendarDates } = await this.loadCalendarData();
+
+    const results: Arrival[] = [];
+    const seen = new Set<string>();
+
+    for (const ctx of contexts) {
+      const activeServices = Array.from(
+        resolveActiveServiceIds(ctx.dateStr, ctx.dayOfWeek, calendars, calendarDates)
+      );
+      if (activeServices.length === 0) {
+        continue;
+      }
+
+      const minSec = ctx.effectiveSeconds - 30;
+      const maxSec = ctx.effectiveSeconds + windowSeconds;
+      const params: unknown[] = [stopId, minSec, maxSec, ...activeServices];
+
+      let routeClause = '';
+      if (routeIds.length > 0) {
+        routeClause = `AND r.route_id IN (${placeholders(routeIds.length)})`;
+        params.push(...routeIds);
+      }
+
+      const sql = `
+        SELECT
+          t.trip_id,
+          r.route_id,
+          r.route_short_name,
+          r.route_long_name,
+          t.trip_headsign,
+          t.direction_id,
+          t.shape_id,
+          st.stop_id,
+          st.stop_sequence,
+          st.arrival_seconds,
+          st.departure_seconds
+        FROM stop_times st
+        JOIN trips t ON t.trip_id = st.trip_id
+        JOIN routes r ON r.route_id = t.route_id
+        WHERE st.stop_id = ?
+          AND st.arrival_seconds BETWEEN ? AND ?
+          AND t.service_id IN (${placeholders(activeServices.length)})
+          ${routeClause}
+        ORDER BY st.arrival_seconds ASC
+        LIMIT ?
+      `;
+      params.push(limit);
+
+      const rows = await this.db.getAllAsync<ArrivalRow>(sql, params);
+      for (const row of rows) {
+        const key = `${ctx.dateStr}:${row.trip_id}:${row.stop_sequence}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        results.push({
+          tripId: row.trip_id,
+          routeId: row.route_id,
+          routeShortName: row.route_short_name,
+          routeLongName: row.route_long_name,
+          tripHeadsign: row.trip_headsign,
+          directionId: row.direction_id,
+          shapeId: row.shape_id,
+          stopId: row.stop_id,
+          stopSequence: row.stop_sequence,
+          arrivalSeconds: row.arrival_seconds,
+          departureSeconds: row.departure_seconds,
+          scheduledTime: formatSecondsToHHMM(row.arrival_seconds),
+          etaSeconds: Math.max(0, row.arrival_seconds - ctx.effectiveSeconds),
+          serviceDateStr: ctx.dateStr,
+          isPostMidnightService: ctx.isPostMidnightCarryover,
+        });
+      }
+    }
+
+    results.sort((a, b) => a.etaSeconds - b.etaSeconds);
+    return results.slice(0, limit);
+  }
+
+  async getFullDayScheduleForStopLine(
+    stopId: string,
+    routeId: string,
+    now: Date
+  ): Promise<ScheduleEntry[]> {
+    const contexts = getRecifeServiceContexts(now);
+    const primaryCtx = contexts[0]!;
+    const { calendars, calendarDates } = await this.loadCalendarData();
+    const activeServices = Array.from(
+      resolveActiveServiceIds(primaryCtx.dateStr, primaryCtx.dayOfWeek, calendars, calendarDates)
+    );
+
+    if (activeServices.length === 0) {
+      return [];
+    }
+
+    const rows = await this.db.getAllAsync<ArrivalRow>(
+      `SELECT
+         t.trip_id,
+         r.route_id,
+         r.route_short_name,
+         r.route_long_name,
+         t.trip_headsign,
+         t.direction_id,
+         t.shape_id,
+         st.stop_id,
+         st.stop_sequence,
+         st.arrival_seconds,
+         st.departure_seconds
+       FROM stop_times st
+       JOIN trips t ON t.trip_id = st.trip_id
+       JOIN routes r ON r.route_id = t.route_id
+       WHERE st.stop_id = ?
+         AND r.route_id = ?
+         AND t.service_id IN (${placeholders(activeServices.length)})
+       ORDER BY st.arrival_seconds ASC`,
+      [stopId, routeId, ...activeServices]
+    );
+
+    return rows.map((row) => ({
+      tripId: row.trip_id,
+      routeId: row.route_id,
+      routeShortName: row.route_short_name,
+      tripHeadsign: row.trip_headsign,
+      shapeId: row.shape_id,
+      directionId: row.direction_id,
+      arrivalSeconds: row.arrival_seconds,
+      scheduledTime: formatSecondsToHHMM(row.arrival_seconds),
+      isPast: row.arrival_seconds < primaryCtx.effectiveSeconds,
+    }));
+  }
+
+  async getShapePoints(shapeId: string): Promise<ShapePoint[]> {
+    const rows = await this.db.getAllAsync<ShapeRow>(
+      `SELECT shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence, shape_dist_traveled
+       FROM shapes
+       WHERE shape_id = ?
+       ORDER BY shape_pt_sequence ASC`,
+      [shapeId]
+    );
+    return rows.map((r) => ({
+      shapeId: r.shape_id,
+      lat: r.shape_pt_lat,
+      lon: r.shape_pt_lon,
+      sequence: r.shape_pt_sequence,
+      distTraveled: r.shape_dist_traveled,
+    }));
+  }
+
+  async getActiveTripsForRouteAndStop(
+    routeId: string,
+    stopId: string,
+    now: Date,
+    maxDelaySeconds: number,
+    directionId?: number
+  ): Promise<ActiveTripWithStops[]> {
+    const contexts = getRecifeServiceContexts(now);
+    const { calendars, calendarDates } = await this.loadCalendarData();
+    const collected: ActiveTripWithStops[] = [];
+
+    for (const ctx of contexts) {
+      const activeServices = Array.from(
+        resolveActiveServiceIds(ctx.dateStr, ctx.dayOfWeek, calendars, calendarDates)
+      );
+      if (activeServices.length === 0) {
+        continue;
+      }
+
+      const minArrival = ctx.effectiveSeconds - maxDelaySeconds - 60;
+      const maxArrival = ctx.effectiveSeconds + 5400;
+      const params: unknown[] = [routeId, stopId, minArrival, maxArrival, ...activeServices];
+      let dirClause = '';
+      if (typeof directionId === 'number') {
+        dirClause = 'AND t.direction_id = ?';
+        params.push(directionId);
+      }
+
+      const candidates = await this.db.getAllAsync<CandidateTripRow>(
+        `SELECT
+           t.trip_id,
+           t.route_id,
+           t.service_id,
+           t.trip_headsign,
+           t.direction_id,
+           t.shape_id,
+           st.arrival_seconds AS target_arrival_seconds,
+           st.stop_sequence AS target_stop_sequence
+         FROM trips t
+         JOIN stop_times st ON st.trip_id = t.trip_id
+         WHERE t.route_id = ?
+           AND st.stop_id = ?
+           AND st.arrival_seconds BETWEEN ? AND ?
+           AND t.service_id IN (${placeholders(activeServices.length)})
+           ${dirClause}
+         ORDER BY st.arrival_seconds ASC
+         LIMIT 6`,
+        params
+      );
+
+      if (candidates.length === 0) {
+        continue;
+      }
+
+      const tripIds = candidates.map((c) => c.trip_id);
+      const stopTimeRows = await this.db.getAllAsync<StopTimeRow>(
+        `SELECT trip_id, stop_id, arrival_seconds, departure_seconds, stop_sequence, shape_dist_traveled
+         FROM stop_times
+         WHERE trip_id IN (${placeholders(tripIds.length)})
+         ORDER BY trip_id ASC, stop_sequence ASC`,
+        tripIds
+      );
+
+      const stopIds = Array.from(new Set(stopTimeRows.map((r) => r.stop_id)));
+      const stopCoordRows = await this.db.getAllAsync<{
+        stop_id: string;
+        stop_lat: number;
+        stop_lon: number;
+      }>(
+        `SELECT stop_id, stop_lat, stop_lon FROM stops WHERE stop_id IN (${placeholders(stopIds.length)})`,
+        stopIds
+      );
+      const stopCoords = new Map<string, { lat: number; lon: number }>();
+      for (const sc of stopCoordRows) {
+        stopCoords.set(sc.stop_id, { lat: sc.stop_lat, lon: sc.stop_lon });
+      }
+
+      const groupedStopTimes = new Map<string, StopTime[]>();
+      for (const row of stopTimeRows) {
+        const list = groupedStopTimes.get(row.trip_id) ?? [];
+        list.push({
+          tripId: row.trip_id,
+          stopId: row.stop_id,
+          arrivalSeconds: row.arrival_seconds,
+          departureSeconds: row.departure_seconds,
+          stopSequence: row.stop_sequence,
+          shapeDistTraveled: row.shape_dist_traveled,
+        });
+        groupedStopTimes.set(row.trip_id, list);
+      }
+
+      for (const c of candidates) {
+        const stList = groupedStopTimes.get(c.trip_id) ?? [];
+        if (stList.length === 0) continue;
+        const firstDep = stList[0]!.departureSeconds;
+        const tEff = ctx.effectiveSeconds - maxDelaySeconds;
+        // Só inclui viagens já em curso ou prestes a sair do terminal (até 25 min antes da partida)
+        if (firstDep > tEff + 1500) {
+          continue;
+        }
+        const targetStopTime = stList.find(
+          (s) => s.stopId === stopId && s.stopSequence === c.target_stop_sequence
+        );
+        if (!targetStopTime) continue;
+
+        collected.push({
+          trip: {
+            tripId: c.trip_id,
+            routeId: c.route_id,
+            serviceId: c.service_id,
+            tripHeadsign: c.trip_headsign,
+            directionId: c.direction_id,
+            shapeId: c.shape_id,
+          },
+          effectiveNowSeconds: ctx.effectiveSeconds,
+          targetStopTime,
+          stopTimes: stList,
+          stopCoords,
+        });
+      }
+    }
+
+    return collected;
+  }
+}
