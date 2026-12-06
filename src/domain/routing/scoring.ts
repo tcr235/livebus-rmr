@@ -1,0 +1,96 @@
+import type { BusLeg, PlannedItinerary, RouteHighlightTag } from './types';
+
+export const TRANSFER_PENALTY_SECONDS = 12 * 60;
+export const EXTRA_FARE_PENALTY_SECONDS = 10 * 60;
+export const SINGLE_FARE_BONUS_SECONDS = 120;
+export const WALK_PREFERENCE_WEIGHT = 0.25;
+
+export function computeItineraryScore(itinerary: {
+  totalDurationSeconds: number;
+  totalWalkSeconds?: number;
+  transfersCount: number;
+  fareInfo: PlannedItinerary['fareInfo'];
+}): number {
+  const extraFares = Math.max(0, itinerary.fareInfo.fareCount - 1);
+  const singleFareBonus = itinerary.fareInfo.isSingleFare ? SINGLE_FARE_BONUS_SECONDS : 0;
+  const walkPenalty = Math.round((itinerary.totalWalkSeconds ?? 0) * WALK_PREFERENCE_WEIGHT);
+
+  return (
+    itinerary.totalDurationSeconds +
+    walkPenalty +
+    itinerary.transfersCount * TRANSFER_PENALTY_SECONDS +
+    extraFares * EXTRA_FARE_PENALTY_SECONDS -
+    singleFareBonus
+  );
+}
+
+function routeChainSignature(itinerary: PlannedItinerary): string {
+  return itinerary.legs
+    .filter((l): l is BusLeg => l.kind === 'bus')
+    .map((l) => `${l.routeId}:${l.directionId}`)
+    .join('>');
+}
+
+export function rankAndDeduplicateItineraries(
+  candidates: readonly PlannedItinerary[],
+  options: { onlySingleFare?: boolean; maxResults?: number } = {}
+): PlannedItinerary[] {
+  const maxResults = options.maxResults ?? 5;
+  const filtered = options.onlySingleFare
+    ? candidates.filter((c) => c.fareInfo.isSingleFare)
+    : [...candidates];
+
+  if (filtered.length === 0) {
+    return [];
+  }
+
+  const sorted = [...filtered].sort((a, b) => {
+    if (a.scoreSeconds !== b.scoreSeconds) {
+      return a.scoreSeconds - b.scoreSeconds;
+    }
+    if (a.totalDurationSeconds !== b.totalDurationSeconds) {
+      return a.totalDurationSeconds - b.totalDurationSeconds;
+    }
+    return a.totalWalkMeters - b.totalWalkMeters;
+  });
+
+  const deduplicated: PlannedItinerary[] = [];
+  const seenSignatures = new Set<string>();
+  for (const item of sorted) {
+    const sig = routeChainSignature(item);
+    if (!sig || seenSignatures.has(sig)) {
+      continue;
+    }
+    seenSignatures.add(sig);
+    deduplicated.push({ ...item, highlights: [] });
+    if (deduplicated.length >= maxResults) {
+      break;
+    }
+  }
+
+  if (deduplicated.length === 0) {
+    return [];
+  }
+
+  const minDuration = Math.min(...deduplicated.map((i) => i.totalDurationSeconds));
+  const minBuses = Math.min(...deduplicated.map((i) => i.busCount));
+
+  return deduplicated.map((item) => {
+    const highlights: RouteHighlightTag[] = [];
+    if (item.totalDurationSeconds === minDuration) {
+      highlights.push('fastest');
+    }
+    if (item.busCount === 1) {
+      highlights.push('direct');
+    } else if (item.busCount === minBuses) {
+      highlights.push('fewest_buses');
+    }
+    if (item.fareInfo.isSingleFare) {
+      highlights.push('single_fare');
+    }
+    return {
+      ...item,
+      highlights,
+    };
+  });
+}

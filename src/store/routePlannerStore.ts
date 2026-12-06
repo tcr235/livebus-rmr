@@ -1,0 +1,143 @@
+import { create } from 'zustand';
+
+import { planTransitRoutes } from '@/domain/routing/raptor';
+import type {
+  PlannedItinerary,
+  RouteEndpoint,
+  RoutingDataSource,
+} from '@/domain/routing/types';
+
+export const WALK_DISTANCE_OPTIONS_KM = [0.5, 1, 1.5, 2, 3] as const;
+
+export interface RoutePlannerState {
+  isOpen: boolean;
+  origin: RouteEndpoint | null;
+  destination: RouteEndpoint | null;
+  maxWalkKm: number | null;
+  onlySingleFare: boolean;
+  itineraries: PlannedItinerary[];
+  selectedItinerary: PlannedItinerary | null;
+  isPlanning: boolean;
+  hasSearched: boolean;
+  error: string | null;
+  requestSeq: number;
+
+  openPlanner: (defaultOrigin: RouteEndpoint) => void;
+  closePlanner: () => void;
+  setOrigin: (origin: RouteEndpoint) => void;
+  setDestination: (destination: RouteEndpoint | null) => void;
+  setMaxWalkKm: (km: number | null) => void;
+  toggleOnlySingleFare: () => void;
+  selectItinerary: (itinerary: PlannedItinerary | null) => void;
+  calculateRoutes: (dataSource: RoutingDataSource, now: Date) => Promise<void>;
+  reset: () => void;
+}
+
+export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
+  isOpen: false,
+  origin: null,
+  destination: null,
+  maxWalkKm: null,
+  onlySingleFare: false,
+  itineraries: [],
+  selectedItinerary: null,
+  isPlanning: false,
+  hasSearched: false,
+  error: null,
+  requestSeq: 0,
+
+  openPlanner: (defaultOrigin) =>
+    set((state) => ({
+      isOpen: true,
+      origin: state.origin ?? defaultOrigin,
+      error: null,
+    })),
+
+  closePlanner: () =>
+    set((state) => ({
+      isOpen: false,
+      selectedItinerary: null,
+      itineraries: [],
+      destination: null,
+      hasSearched: false,
+      isPlanning: false,
+      error: null,
+      requestSeq: state.requestSeq + 1,
+    })),
+
+  setOrigin: (origin) => set({ origin, selectedItinerary: null }),
+
+  setDestination: (destination) =>
+    set({
+      destination,
+      selectedItinerary: null,
+      itineraries: destination ? get().itineraries : [],
+      hasSearched: destination ? get().hasSearched : false,
+    }),
+
+  setMaxWalkKm: (km) => set({ maxWalkKm: km, selectedItinerary: null }),
+
+  toggleOnlySingleFare: () =>
+    set((state) => ({ onlySingleFare: !state.onlySingleFare, selectedItinerary: null })),
+
+  selectItinerary: (itinerary) => set({ selectedItinerary: itinerary }),
+
+  calculateRoutes: async (dataSource, now) => {
+    const { origin, destination, maxWalkKm, onlySingleFare } = get();
+    if (!origin || !destination) {
+      return;
+    }
+
+    const seq = get().requestSeq + 1;
+    set({ isPlanning: true, error: null, requestSeq: seq });
+
+    try {
+      const itineraries = await planTransitRoutes(
+        {
+          origin,
+          destination,
+          now,
+          maxWalkKm,
+          onlySingleFare,
+          maxTransfers: 2,
+          maxResults: 5,
+        },
+        dataSource
+      );
+      if (get().requestSeq !== seq) {
+        return;
+      }
+      set({
+        itineraries,
+        isPlanning: false,
+        hasSearched: true,
+        error: null,
+      });
+    } catch (err) {
+      if (get().requestSeq !== seq) {
+        return;
+      }
+      set({
+        itineraries: [],
+        isPlanning: false,
+        hasSearched: true,
+        error: err instanceof Error ? err.message : 'Não foi possível calcular rotas agora.',
+      });
+    }
+  },
+
+  reset: () =>
+    set({
+      isOpen: false,
+      origin: null,
+      destination: null,
+      maxWalkKm: null,
+      onlySingleFare: false,
+      itineraries: [],
+      selectedItinerary: null,
+      isPlanning: false,
+      hasSearched: false,
+      error: null,
+      requestSeq: 0,
+    }),
+}));
