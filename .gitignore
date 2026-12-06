@@ -1,0 +1,38 @@
+# Dependências e caches
+node_modules/
+.expo/
+dist/
+web-build/
+coverage/
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+
+# Projetos nativos gerados pelo Expo Prebuild e artefatos de build/assinatura
+android/
+ios/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Segredos locais (mantém .env.example rastreado)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Dados brutos e caches locais de ingestão GTFS
+data/
+data/raw/
+data/cache/
+
+# Pastas locais de ferramentas e IDEs
+.qodo/
+.vscode/
