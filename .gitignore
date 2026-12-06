@@ -28,10 +28,10 @@ ios/
 .env.*.local
 !.env.example
 
-# Dados brutos e caches locais de ingestão GTFS
-data/
-data/raw/
-data/cache/
+# Dados brutos e caches locais de ingestão GTFS (ancorado na raiz para não ignorar src/data/)
+/data/
+/data/raw/
+/data/cache/
 
 # Pastas locais de ferramentas e IDEs
 .qodo/
