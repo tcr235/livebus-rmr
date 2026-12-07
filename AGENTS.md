@@ -31,11 +31,14 @@ src/
     models/             # Tipos Stop, Route, Trip, Arrival, TrackedBus, TrafficLevel
     gtfs/               # service_id ativo, conversão HH:MM:SS (>=24h), fuso America/Recife
     geo/                # Haversine, projeção em polilinha, interpolação de posição e bearing
+    routing/            # Pattern-Guided RAPTOR, regras tarifárias RMR, categorização Pareto
     tracking/           # Interfaces BusTrackingProvider, TrafficFactorProvider e implementações
   data/
     db/                 # Interface SqliteExecutor, adapter expo-sqlite, queries parametrizadas e favoritos
+    geocoding/          # HybridGeocodingProvider (SQLite + Photon/Nominatim POIs, números e reverse)
+    routing/            # SqliteRoutingDataSource e OsrmFootWalkingRouteProvider (routed-foot)
     traffic/            # Client opcional de trânsito com cache TTL + fallback heurístico RMR
-  store/                # Stores Zustand (mapStore, focusTrackingStore, favoritesStore)
+  store/                # Stores Zustand (mapStore, focusTrackingStore, favoritesStore, routePlannerStore)
 scripts/
   gtfs-ingest.ts        # Converte GTFS .zip (Grande Recife) -> assets/db/rmr-transit.db
   gtfs-seed-dev.ts      # Gera banco realista de Recife/Olinda para desenvolvimento offline

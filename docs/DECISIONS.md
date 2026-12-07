@@ -76,6 +76,20 @@ Este documento registra decisões arquiteturais e trade-offs tomados de forma pr
   - Tanto Origem quanto Destino possuem acesso direto por ícone de pino e pela primeira opção fixa **`Escolher no mapa`** no dropdown de sugestões.
   - No modo de escolha (`pickingField: 'origin' | 'destination'`), o painel e a sheet colapsam, exibindo um pino fixo ao centro com elevação visual ao arrastar (`onRegionWillChange` / `onRegionDidChange`) e geocodificação reversa com debounce de `350ms` (Photon Reverse → Nominatim Reverse → fallback offline para a parada mais próxima no SQLite ou coordenadas), confirmando e disparando automaticamente o cálculo de rotas quando origem e destino estiverem definidos.
 
+## 10. Caminhada Pedestre Real (OSRM `routed-foot`), Cobertura Multi-Faixa em "Sem limite", POI Title Rule e Botão Voltar Android
+- **Caminhada seguindo vias e calçadas (`walkingRouteProvider.ts`, `routeGeoJson.ts`, `MapCanvas.tsx`):**
+  - Ao abrir um itinerário no planejador, `OsrmFootWalkingRouteProvider` consulta `https://routing.openstreetmap.de/routed-foot/route/v1/foot/{lon1},{lat1};{lon2},{lat2}?overview=full&geometries=geojson` (perfil específico para pedestres, com cache em memória de 15 min, `AbortController` e timeout de 3,5 s), atualizando geometria, distância e duração reais de cada trecho a pé externo (origem → embarque, transferências fora de TI e desembarque → destino), com fallback transparente para linha reta caso o aparelho esteja offline.
+  - O layer `itinerary-walk-line` passou a usar `line-width: 3` com `line-dasharray: [0.5, 2]`, pontas arredondadas e cor legível no tema claro (`#475569`) e escuro (`#CBD5E1`).
+- **Correção do modo `maxWalkKm = null` ("Sem limite") (`patternGraph.ts`, `raptor.ts`, `scoring.ts`):**
+  - Anteriormente, buscas sem limite de caminhada avaliavam uma única faixa com corte por `estimatedScore`, permitindo que corredores expressos a 2–3 km substituíssem rotas de bairro a 200–400 m na seleção e na categoria `Menos caminhada`.
+  - Passamos a executar **união multi-faixa** antes de `rankAndDeduplicateItineraries` e `categorizeRoutes`: combinando cadeias de caminhada curta (`<= 1,0 km`), média (`<= 2,0 km`) e faixa ampla equilibrada (`findBalancedSpatialAccessStops` mantendo as paradas imediatamente próximas + hubs TI/BRT até `3,5 km`), preservando simultaneamente `bestBySignature` e `shortestWalkBySignature` e garantindo reserva de opções de baixa caminhada em `Outras opções`.
+- **Autocomplete fluido de POIs vs Endereços (`hybridGeocodingProvider.ts`):**
+  - Consultas sem número (a partir de 2 caracteres, debounce de `320 ms` + `AbortController`) executam Photon (`lat=-8.05, lon=-34.90`) e Nominatim (`namedetails=1&addressdetails=1`) em paralelo com enviesamento local para siglas da RMR (`CIn`, `UFPE`, `UPE`, `IMIP`, etc.) e deduplicação por proximidade (`< 50 m`).
+  - Aplicada a regra de ouro: POIs mantêm o **nome do estabelecimento** no título (`Shopping Recife`, `Centro de Informática (CIn/UFPE)`) e rua/número/bairro no subtítulo; endereços sem POI mantêm `Rua, Número` no título e `Bairro · Cidade` no subtítulo.
+- **Botão Voltar nativo no Android (`SearchBar.tsx`, `MainMapScreen.tsx`):**
+  - Registrado `BackHandler` respeitando a ordem da pilha (`isSearchOpen` → `pickingField` → `selectedItinerary`/`isPlannerOpen` → Modo Foco → `StopBottomSheet` → Favoritos → prévia de linha) e listener `keyboardDidHide` para fechar o painel de sugestões em um único toque de Voltar quando a busca estiver vazia, além de botão `ArrowLeft` (`search-back-button`) e backdrop clicável (`search-backdrop`).
+
+
 
 
 
