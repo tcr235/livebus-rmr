@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { BackHandler, Keyboard } from 'react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MainMapScreen } from '@/components/MainMapScreen';
@@ -12,6 +13,7 @@ import { NodeSqliteExecutor } from '@/data/db/nodeSqliteAdapter';
 import { RMR_BBOX } from '@/data/db/schema';
 import { TransitRepository } from '@/data/db/transitRepository';
 import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
+import { OsrmFootWalkingRouteProvider } from '@/data/routing/walkingRouteProvider';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
@@ -32,6 +34,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
   let transitRepo: TransitRepository;
   let favoritesRepo: FavoritesRepository;
   let offlineGeocoder: HybridGeocodingProvider;
+  let offlineWalkProvider: OsrmFootWalkingRouteProvider;
 
   // Segunda-feira 10:15 America/Recife === 13:15Z (horário com várias viagens ativas em curso)
   const fixedNow = () => new Date('2026-12-07T13:15:00.000Z');
@@ -54,6 +57,11 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     transitRepo = new TransitRepository(transitExecutor);
     favoritesRepo = new FavoritesRepository(userExecutor);
     offlineGeocoder = new HybridGeocodingProvider(transitRepo, {
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    offlineWalkProvider = new OsrmFootWalkingRouteProvider({
       fetchFn: (async () => {
         throw new Error('offline');
       }) as unknown as typeof fetch,
@@ -320,6 +328,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
           transitRepo={transitRepo}
           favoritesRepo={favoritesRepo}
           geocodingProvider={offlineGeocoder}
+          walkingRouteProvider={offlineWalkProvider}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -453,6 +462,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
           transitRepo={transitRepo}
           favoritesRepo={favoritesRepo}
           geocodingProvider={customGeocoder}
+          walkingRouteProvider={offlineWalkProvider}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -541,5 +551,122 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     expect(screen.getByTestId('itinerary-card-0')).toBeTruthy();
     await fireEvent.press(screen.getByTestId('category-filter-all'));
     expect(screen.getByTestId('highlighted-routes-section')).toBeTruthy();
+  });
+
+  it('fecha busca principal via BackHandler, keyboardDidHide, search-back-button e backdrop; autocomplete exibe POI sem submit', async () => {
+    const backHandlers: (() => boolean | null | undefined)[] = [];
+    const keyboardHideHandlers: (() => void)[] = [];
+
+    const backSpy = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((event, cb) => {
+      if (event === 'hardwareBackPress') {
+        backHandlers.push(() => cb({} as never));
+      }
+      return { remove: jest.fn() };
+    });
+    const kbSpy = jest.spyOn(Keyboard, 'addListener').mockImplementation((event, cb) => {
+      if (event === 'keyboardDidHide') {
+        keyboardHideHandlers.push(cb as () => void);
+      }
+      return { remove: jest.fn() } as unknown as ReturnType<typeof Keyboard.addListener>;
+    });
+
+    const poiGeocoder = new HybridGeocodingProvider(transitRepo, {
+      fetchFn: (async (url: string) => {
+        if (url.includes('photon.komoot.io/api/')) {
+          return {
+            ok: true,
+            json: async () => ({
+              features: [
+                {
+                  geometry: { coordinates: [-34.9044, -8.1189] },
+                  properties: {
+                    osm_id: 700,
+                    name: 'Shopping Recife',
+                    street: 'Rua Padre Carapuceiro',
+                    housenumber: '777',
+                    district: 'Boa Viagem',
+                    city: 'Recife',
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: true, json: async () => [] };
+      }) as unknown as typeof fetch,
+    });
+
+    try {
+      const screen = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <MainMapScreen
+            transitRepo={transitRepo}
+            favoritesRepo={favoritesRepo}
+            geocodingProvider={poiGeocoder}
+            walkingRouteProvider={offlineWalkProvider}
+            nowProvider={fixedNow}
+          />
+        </SafeAreaProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+      });
+
+      // 1. Foca busca vazia -> search-back-button e backdrop ficam visíveis; keyboardDidHide fecha em 1 toque
+      await fireEvent(screen.getByTestId('search-input'), 'focus');
+      await waitFor(() => {
+        expect(screen.getByTestId('search-back-button')).toBeTruthy();
+        expect(screen.getByTestId('search-backdrop')).toBeTruthy();
+      });
+
+      const latestKbHide = keyboardHideHandlers[keyboardHideHandlers.length - 1]!;
+      await act(async () => {
+        latestKbHide();
+      });
+      await waitFor(() => {
+        expect(useMapStore.getState().isSearchOpen).toBe(false);
+      });
+
+      // 2. Busca com texto -> botão Voltar hardware (BackHandler) fecha painel sem fechar app
+      await fireEvent.changeText(screen.getByTestId('search-input'), '2920');
+      await waitFor(() => {
+        expect(screen.getByTestId('search-results-list')).toBeTruthy();
+      });
+      const latestBack = backHandlers[backHandlers.length - 1]!;
+      let handled: boolean | null | undefined = false;
+      await act(async () => {
+        handled = latestBack();
+      });
+      expect(handled).toBe(true);
+      await waitFor(() => {
+        expect(screen.queryByTestId('search-results-list')).toBeNull();
+      });
+
+      // 3. Tocar no botão seta voltar (search-back-button) e no backdrop fecha busca
+      await fireEvent(screen.getByTestId('search-input'), 'focus');
+      await waitFor(() => expect(screen.getByTestId('search-back-button')).toBeTruthy());
+      await fireEvent.press(screen.getByTestId('search-back-button'));
+      await waitFor(() => expect(useMapStore.getState().isSearchOpen).toBe(false));
+
+      await fireEvent(screen.getByTestId('search-input'), 'focus');
+      await waitFor(() => expect(screen.getByTestId('search-backdrop')).toBeTruthy());
+      await fireEvent.press(screen.getByTestId('search-backdrop'));
+      await waitFor(() => expect(useMapStore.getState().isSearchOpen).toBe(false));
+
+      // 4. Autocomplete de POI no Planejador sem submeter teclado exibe título do local + rua no subtítulo
+      await fireEvent.press(screen.getByTestId('open-route-planner-button'));
+      const plannerDestInput = await screen.findByTestId('planner-destination-input');
+      await fireEvent.changeText(plannerDestInput, 'Shopping Recife');
+
+      const poiSugg = await screen.findByTestId('planner-suggestion-0', {}, { timeout: 2500 });
+      expect(poiSugg).toHaveTextContent(/Shopping Recife/);
+      expect(poiSugg).toHaveTextContent(/Rua Padre Carapuceiro, 777/);
+      await fireEvent.press(poiSugg);
+      expect(screen.getByTestId('planner-destination-input').props.value).toBe('Shopping Recife');
+    } finally {
+      backSpy.mockRestore();
+      kbSpy.mockRestore();
+    }
   });
 });

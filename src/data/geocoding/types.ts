@@ -9,6 +9,7 @@ export interface GeocodingPlace {
   houseNumber?: string | null;
   isApproximateNumber?: boolean;
   approximateHint?: string | null;
+  isPoi?: boolean;
 }
 
 export interface GeocodingRequestOptions {

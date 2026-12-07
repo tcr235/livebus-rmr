@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Keyboard, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, BackHandler, Keyboard, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,6 +10,10 @@ import type { TransitRepository } from '@/data/db/transitRepository';
 import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
 import type { GeocodingProvider } from '@/data/geocoding/types';
 import { SqliteRoutingDataSource } from '@/data/routing/sqliteRoutingDataSource';
+import {
+  OsrmFootWalkingRouteProvider,
+  type WalkingRouteProvider,
+} from '@/data/routing/walkingRouteProvider';
 import { CachedTrafficProvider } from '@/data/traffic/cachedTrafficProvider';
 import { computeBoundsFromPoints } from '@/domain/geo/routeGeoJson';
 import type { Arrival, BoundingBox, Route, ScheduleEntry, SearchResult, Stop } from '@/domain/models/transit';
@@ -30,7 +34,7 @@ import { MapCanvas } from './MapCanvas';
 import { QuickActions } from './QuickActions';
 import { RouteDirectionBanner } from './RouteDirectionBanner';
 import { RoutePlannerOverlay } from './RoutePlannerOverlay';
-import { SearchBar } from './SearchBar';
+import { SearchBar, type SearchBarHandle } from './SearchBar';
 import { StopBottomSheet } from './StopBottomSheet';
 
 export interface MainMapScreenProps {
@@ -38,6 +42,7 @@ export interface MainMapScreenProps {
   favoritesRepo: FavoritesRepository;
   trackingProvider?: BusTrackingProvider;
   geocodingProvider?: GeocodingProvider;
+  walkingRouteProvider?: WalkingRouteProvider;
   nowProvider?: () => Date;
 }
 
@@ -52,6 +57,7 @@ export function MainMapScreen({
   favoritesRepo,
   trackingProvider: injectedProvider,
   geocodingProvider: injectedGeocodingProvider,
+  walkingRouteProvider: injectedWalkingRouteProvider,
   nowProvider = DEFAULT_NOW_PROVIDER,
 }: MainMapScreenProps) {
   const theme = useTheme();
@@ -73,6 +79,13 @@ export function MainMapScreen({
     () => injectedGeocodingProvider ?? new HybridGeocodingProvider(transitRepo),
     [injectedGeocodingProvider, transitRepo]
   );
+
+  const walkingRouteProvider = useMemo<WalkingRouteProvider>(
+    () => injectedWalkingRouteProvider ?? new OsrmFootWalkingRouteProvider(),
+    [injectedWalkingRouteProvider]
+  );
+
+  const searchBarRef = useRef<SearchBarHandle>(null);
 
   const {
     stops,
@@ -127,6 +140,8 @@ export function MainMapScreen({
     selectedItinerary,
     openPlanner,
     closePlanner,
+    cancelPickingOnMap,
+    selectItinerary,
   } = useRoutePlannerStore();
 
   const [stopRoutes, setStopRoutes] = useState<Route[]>([]);
@@ -343,8 +358,81 @@ export function MainMapScreen({
 
   const handleSearchClear = useCallback(() => {
     setSearchQuery('');
+    void runSearch(transitRepo, '');
+  }, [runSearch, setSearchQuery, transitRepo]);
+
+  const handleCloseSearch = useCallback(() => {
+    searchBarRef.current?.blur();
+    Keyboard.dismiss();
     setSearchOpen(false);
-  }, [setSearchOpen, setSearchQuery]);
+  }, [setSearchOpen]);
+
+  // Botão Voltar nativo no Android respeitando pilha de sobreposições
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isSearchOpen) {
+        handleCloseSearch();
+        return true;
+      }
+      if (pickingField !== null) {
+        cancelPickingOnMap();
+        return true;
+      }
+      if (isPlannerOpen) {
+        if (selectedItinerary !== null) {
+          selectItinerary(null);
+        } else {
+          closePlanner();
+        }
+        return true;
+      }
+      if (activeSelection !== null) {
+        stopTracking();
+        return true;
+      }
+      if (selectedStop !== null) {
+        clearSelectedStop();
+        return true;
+      }
+      if (isFavoritesOpen) {
+        setFavoritesOpen(false);
+        return true;
+      }
+      if (routePreview !== null) {
+        clearRoutePreview();
+        return true;
+      }
+      return false;
+    });
+    return () => subscription.remove();
+  }, [
+    activeSelection,
+    cancelPickingOnMap,
+    clearRoutePreview,
+    clearSelectedStop,
+    closePlanner,
+    handleCloseSearch,
+    isFavoritesOpen,
+    isPlannerOpen,
+    isSearchOpen,
+    pickingField,
+    routePreview,
+    selectItinerary,
+    selectedItinerary,
+    selectedStop,
+    setFavoritesOpen,
+    stopTracking,
+  ]);
+
+  // Se o primeiro "Voltar" apenas recolheu o teclado com a busca vazia, fecha o painel junto
+  useEffect(() => {
+    const subscription = Keyboard.addListener('keyboardDidHide', () => {
+      if (isSearchOpen && searchQuery.trim().length === 0) {
+        handleCloseSearch();
+      }
+    });
+    return () => subscription.remove();
+  }, [handleCloseSearch, isSearchOpen, searchQuery]);
 
   const handleSelectSearchResult = useCallback(
     async (result: SearchResult) => {
@@ -577,6 +665,7 @@ export function MainMapScreen({
 
       {!isPlannerOpen ? (
         <SearchBar
+          ref={searchBarRef}
           topInset={insets.top}
           query={searchQuery}
           results={searchResults}
@@ -584,6 +673,7 @@ export function MainMapScreen({
           onChangeQuery={handleSearchChange}
           onFocusInput={handleSearchFocus}
           onClear={handleSearchClear}
+          onCloseSearch={handleCloseSearch}
           onSelectResult={(res) => void handleSelectSearchResult(res)}
           onOpenRoutePlanner={handleOpenRoutePlanner}
         />
@@ -594,6 +684,7 @@ export function MainMapScreen({
         bottomInset={insets.bottom}
         dataSource={routingDataSource}
         geocodingProvider={geocodingProvider}
+        walkingRouteProvider={walkingRouteProvider}
         defaultOrigin={defaultPlannerOrigin}
         mapCenter={mapCenter}
         isMapDragging={isMapDragging}

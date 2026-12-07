@@ -230,4 +230,82 @@ describe('parseAddressQuery e HybridGeocodingProvider (números e reverseGeocode
     expect(revFar.source).toBe('map_pin');
     expect(revFar.label).toMatch(/Ponto no mapa/);
   });
+
+  it('formata POIs (Shopping Recife, UFPE/CIn) com nome no título e rua no subtítulo, mesclando duplicatas < 50 m', async () => {
+    const poiFetch = jest.fn(async (url: string) => {
+      if (url.includes('photon.komoot.io/api/')) {
+        if (url.includes('Shopping')) {
+          return {
+            ok: true,
+            json: async () => ({
+              features: [
+                {
+                  geometry: { coordinates: [-34.9044, -8.1189] },
+                  properties: {
+                    osm_id: 700,
+                    name: 'Shopping Recife',
+                    street: 'Rua Padre Carapuceiro',
+                    housenumber: '777',
+                    district: 'Boa Viagem',
+                    city: 'Recife',
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [-34.951, -8.055] },
+                properties: {
+                  osm_id: 800,
+                  name: 'Centro de Informática (CIn/UFPE)',
+                  street: 'Avenida Jornalista Aníbal Fernandes',
+                  district: 'Cidade Universitária',
+                  city: 'Recife',
+                },
+              },
+            ],
+          }),
+        };
+      }
+      // Nominatim retorna mesmo ponto (< 20m) apenas com rua+número (sem POI distinto) -> dedup deve preservar o POI do Photon
+      return {
+        ok: true,
+        json: async () => [
+          {
+            place_id: 701,
+            lat: '-8.11895',
+            lon: '-34.90445',
+            address: {
+              road: 'Rua Padre Carapuceiro',
+              house_number: '777',
+              suburb: 'Boa Viagem',
+              city: 'Recife',
+            },
+          },
+        ],
+      };
+    }) as unknown as typeof fetch;
+
+    const provider = new HybridGeocodingProvider(transitRepo, { fetchFn: poiFetch });
+
+    const shoppingResults = await provider.search('Shopping Recife', 6);
+    expect(shoppingResults[0]!.label).toBe('Shopping Recife');
+    expect(shoppingResults[0]!.subtitle).toContain('Rua Padre Carapuceiro, 777');
+    expect(shoppingResults[0]!.subtitle).toContain('Boa Viagem');
+    // Duplicata do Nominatim dentro de < 50m foi fundida mantendo o POI
+    const aroundShopping = shoppingResults.filter(
+      (r) => Math.abs(r.lat - -8.1189) < 0.001 && Math.abs(r.lon - -34.9044) < 0.001
+    );
+    expect(aroundShopping).toHaveLength(1);
+
+    // Sigla curta "CIn" funciona com viés Recife e título do local
+    const cinResults = await provider.search('CIn', 6);
+    expect(cinResults[0]!.label).toBe('Centro de Informática (CIn/UFPE)');
+    expect(cinResults[0]!.subtitle).toContain('Cidade Universitária');
+  });
 });

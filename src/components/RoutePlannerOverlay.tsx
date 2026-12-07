@@ -3,6 +3,10 @@ import { Keyboard } from 'react-native';
 import * as Haptics from 'expo-haptics';
 
 import type { GeocodingPlace, GeocodingProvider } from '@/data/geocoding/types';
+import {
+  enrichItineraryWalkLegs,
+  type WalkingRouteProvider,
+} from '@/data/routing/walkingRouteProvider';
 import { computeItineraryBounds } from '@/domain/geo/routeGeoJson';
 import type { PlannedItinerary, RouteEndpoint, RoutingDataSource } from '@/domain/routing/types';
 import { type RoutePickerField, useRoutePlannerStore } from '@/store/routePlannerStore';
@@ -16,6 +20,7 @@ interface RoutePlannerOverlayProps {
   bottomInset: number;
   dataSource: RoutingDataSource;
   geocodingProvider: GeocodingProvider;
+  walkingRouteProvider: WalkingRouteProvider;
   defaultOrigin: RouteEndpoint;
   mapCenter: { lat: number; lon: number };
   isMapDragging: boolean;
@@ -34,6 +39,7 @@ function RoutePlannerOverlayContent({
   bottomInset,
   dataSource,
   geocodingProvider,
+  walkingRouteProvider,
   defaultOrigin,
   mapCenter,
   isMapDragging,
@@ -61,6 +67,7 @@ function RoutePlannerOverlayContent({
     setMaxWalkKm,
     toggleOnlySingleFare,
     selectItinerary,
+    updateSelectedItinerary,
     calculateRoutes,
     closePlanner,
   } = useRoutePlannerStore();
@@ -172,6 +179,38 @@ function RoutePlannerOverlayContent({
     };
   }, [activePinCoords, activePinKey, geocodingProvider, isMapDragging, pickingField]);
 
+  // Enriquece trechos a pé da rota aberta com geometria real de calçadas/ruas (OSRM routed-foot)
+  const selectedItineraryId = selectedItinerary?.id ?? null;
+  const needsFootEnrichment = Boolean(
+    selectedItinerary?.legs.some(
+      (l) =>
+        l.kind === 'walk' &&
+        !l.isInsideTi &&
+        l.isExactFootRoute === undefined &&
+        (l.fromLat !== l.toLat || l.fromLon !== l.toLon)
+    )
+  );
+  useEffect(() => {
+    if (!selectedItinerary || !selectedItineraryId || !needsFootEnrichment) {
+      return;
+    }
+    const controller = new AbortController();
+    void enrichItineraryWalkLegs(selectedItinerary, walkingRouteProvider, {
+      signal: controller.signal,
+    }).then((enriched) => {
+      if (!controller.signal.aborted) {
+        updateSelectedItinerary(enriched);
+      }
+    });
+    return () => controller.abort();
+  }, [
+    needsFootEnrichment,
+    selectedItinerary,
+    selectedItineraryId,
+    updateSelectedItinerary,
+    walkingRouteProvider,
+  ]);
+
   const scheduleGeocode = useCallback(
     (query: string) => {
       if (geoTimerRef.current) {
@@ -194,7 +233,7 @@ function RoutePlannerOverlayContent({
               setSuggestions([]);
             }
           });
-      }, 400);
+      }, 320);
     },
     [geocodingProvider]
   );
