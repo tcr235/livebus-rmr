@@ -21,6 +21,8 @@ export interface WalkLeg {
   durationSeconds: number;
   isTransfer: boolean;
   isInsideTi?: boolean;
+  geometry?: { lat: number; lon: number }[];
+  isExactFootRoute?: boolean;
 }
 
 export interface BusLeg {

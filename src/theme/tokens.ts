@@ -169,7 +169,7 @@ export const darkTheme: ThemePalette = {
     infoSoft: '#1E3A8A',
   },
   routeLegs: ['#3B82F6', '#F97316', '#10B981'],
-  walkLine: '#94A3B8',
+  walkLine: '#CBD5E1',
 };
 
 export const typography = {

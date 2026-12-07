@@ -35,6 +35,7 @@ export interface RoutePlannerState {
   setMaxWalkKm: (km: number | null) => void;
   toggleOnlySingleFare: () => void;
   selectItinerary: (itinerary: PlannedItinerary | null) => void;
+  updateSelectedItinerary: (itinerary: PlannedItinerary) => void;
   calculateRoutes: (dataSource: RoutingDataSource, now: Date) => Promise<void>;
   reset: () => void;
 }
@@ -117,6 +118,19 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
     set((state) => ({ onlySingleFare: !state.onlySingleFare, selectedItinerary: null })),
 
   selectItinerary: (itinerary) => set({ selectedItinerary: itinerary }),
+
+  updateSelectedItinerary: (itinerary) =>
+    set((state) => {
+      if (state.selectedItinerary?.id !== itinerary.id) {
+        return state;
+      }
+      return {
+        selectedItinerary: itinerary,
+        itineraries: state.itineraries.map((item) =>
+          item.id === itinerary.id ? itinerary : item
+        ),
+      };
+    }),
 
   calculateRoutes: async (dataSource, now) => {
     const { origin, destination, maxWalkKm, onlySingleFare } = get();

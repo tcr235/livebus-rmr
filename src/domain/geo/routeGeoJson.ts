@@ -101,10 +101,13 @@ export function buildItineraryWalkGeoJson(
       id: `walk-${idx}`,
       geometry: {
         type: 'LineString',
-        coordinates: [
-          [leg.fromLon, leg.fromLat],
-          [leg.toLon, leg.toLat],
-        ],
+        coordinates:
+          leg.geometry && leg.geometry.length >= 2
+            ? leg.geometry.map((pt) => [pt.lon, pt.lat])
+            : [
+                [leg.fromLon, leg.fromLat],
+                [leg.toLon, leg.toLat],
+              ],
       },
       properties: {
         isTransfer: leg.isTransfer,
@@ -214,7 +217,13 @@ export function computeItineraryBounds(
   const pts: { lat: number; lon: number }[] = [];
   for (const leg of itinerary.legs) {
     if (leg.kind === 'walk') {
-      pts.push({ lat: leg.fromLat, lon: leg.fromLon }, { lat: leg.toLat, lon: leg.toLon });
+      if (leg.geometry && leg.geometry.length >= 2) {
+        for (const p of leg.geometry) {
+          pts.push(p);
+        }
+      } else {
+        pts.push({ lat: leg.fromLat, lon: leg.fromLon }, { lat: leg.toLat, lon: leg.toLon });
+      }
     } else {
       for (const p of leg.geometry) {
         pts.push(p);

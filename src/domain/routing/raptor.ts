@@ -9,6 +9,7 @@ import type { DayOfWeekKey, ShapePoint, Stop, StopTime } from '@/domain/models/t
 import { classifyFareIntegration, isPhysicalTiTransfer } from './fareIntegration';
 import {
   discoverTopologyChains,
+  findBalancedSpatialAccessStops,
   findSpatialAccessStops,
   type SpatialAccessStop,
   type TopologyCandidateChain,
@@ -377,44 +378,104 @@ async function planWithPatternNetwork(
   const maxTransfers = Math.max(0, Math.min(2, request.maxTransfers ?? 2));
   const maxResults = request.maxResults ?? 10;
 
-  const radiiToTry =
-    maxWalkMeters !== null
-      ? [maxWalkMeters]
-      : Array.from(PROGRESSIVE_WALK_RADII_METERS);
-
   const shapeCache = new Map<string, ShapePoint[]>();
 
-  for (const radius of radiiToTry) {
-    const originAccessStops = findSpatialAccessStops(
-      network,
-      request.origin.lat,
-      request.origin.lon,
-      radius,
-      36
-    );
-    const destAccessStops = findSpatialAccessStops(
+  const buildUnboundedChainPool = (): TopologyCandidateChain[] => {
+    const shortChains: TopologyCandidateChain[] = [];
+
+    // Faixa 1: caminhada curta (<= 1.0 km)
+    const originShort = findSpatialAccessStops(network, request.origin.lat, request.origin.lon, 1000, 32);
+    const destShort = findSpatialAccessStops(network, request.destination.lat, request.destination.lon, 1000, 32);
+    if (originShort.length > 0 && destShort.length > 0) {
+      shortChains.push(
+        ...discoverTopologyChains({
+          network,
+          originAccessStops: originShort,
+          destAccessStops: destShort,
+          maxWalkMeters: 1000,
+          maxTransfers,
+          maxChains: 10,
+        })
+      );
+    }
+
+    // Faixa 2: sem limite rígido equilibrado (paradas até 1 km + hubs TI/BRT/corredores até 3.5 km)
+    const wideChains: TopologyCandidateChain[] = [];
+    const originWide = findBalancedSpatialAccessStops(network, request.origin.lat, request.origin.lon, {
+      maxWalkMeters: null,
+      nearRadiusMeters: 1000,
+      wideRadiusMeters: 3500,
+      maxNearStops: 28,
+      maxWideHubs: 12,
+    });
+    const destWide = findBalancedSpatialAccessStops(
       network,
       request.destination.lat,
       request.destination.lon,
-      radius,
-      36
+      {
+        maxWalkMeters: null,
+        nearRadiusMeters: 1000,
+        wideRadiusMeters: 3500,
+        maxNearStops: 28,
+        maxWideHubs: 12,
+      }
     );
-
-    if (originAccessStops.length === 0 || destAccessStops.length === 0) {
-      continue;
+    if (originWide.length > 0 && destWide.length > 0) {
+      wideChains.push(
+        ...discoverTopologyChains({
+          network,
+          originAccessStops: originWide,
+          destAccessStops: destWide,
+          maxWalkMeters: null,
+          maxTransfers,
+          maxChains: 24,
+        })
+      );
     }
 
-    const chains = discoverTopologyChains({
-      network,
-      originAccessStops,
-      destAccessStops,
-      maxWalkMeters,
-      maxTransfers,
-      maxChains: 28,
-    });
+    // Fallback para 5 km somente se ambas as faixas vierem vazias
+    if (shortChains.length === 0 && wideChains.length === 0) {
+      const origin5k = findSpatialAccessStops(network, request.origin.lat, request.origin.lon, 5000, 48);
+      const dest5k = findSpatialAccessStops(network, request.destination.lat, request.destination.lon, 5000, 48);
+      if (origin5k.length > 0 && dest5k.length > 0) {
+        wideChains.push(
+          ...discoverTopologyChains({
+            network,
+            originAccessStops: origin5k,
+            destAccessStops: dest5k,
+            maxWalkMeters: null,
+            maxTransfers,
+            maxChains: 24,
+          })
+        );
+      }
+    }
 
+    // União preservando rotas de caminhada curta + variantes expressas (quando ganham >= 180s)
+    const dedupedBySig = new Map<string, TopologyCandidateChain>();
+    const extras: TopologyCandidateChain[] = [];
+    for (const ch of shortChains) {
+      if (!dedupedBySig.has(ch.signature)) {
+        dedupedBySig.set(ch.signature, ch);
+      }
+    }
+    for (const ch of wideChains) {
+      const existing = dedupedBySig.get(ch.signature);
+      if (!existing) {
+        dedupedBySig.set(ch.signature, ch);
+      } else if (existing.estimatedDurationSeconds - ch.estimatedDurationSeconds >= 180) {
+        extras.push(ch);
+      }
+    }
+
+    return [...Array.from(dedupedBySig.values()), ...extras].slice(0, 26);
+  };
+
+  const evaluateAndRankChains = async (
+    chains: TopologyCandidateChain[]
+  ): Promise<PlannedItinerary[]> => {
     if (chains.length === 0) {
-      continue;
+      return [];
     }
 
     const evaluatedNow = (
@@ -441,7 +502,7 @@ async function planWithPatternNetwork(
       const evaluatedNextShift = (
         await Promise.all(
           chains
-            .slice(0, 18)
+            .slice(0, 20)
             .map((chain) =>
               evaluateChainTimetable(
                 chain,
@@ -468,9 +529,44 @@ async function planWithPatternNetwork(
         }
       }
     }
+
+    return [];
+  };
+
+  if (maxWalkMeters === null) {
+    const unifiedChains = buildUnboundedChainPool();
+    return evaluateAndRankChains(unifiedChains);
   }
 
-  return [];
+  const originAccessStops = findSpatialAccessStops(
+    network,
+    request.origin.lat,
+    request.origin.lon,
+    maxWalkMeters,
+    36
+  );
+  const destAccessStops = findSpatialAccessStops(
+    network,
+    request.destination.lat,
+    request.destination.lon,
+    maxWalkMeters,
+    36
+  );
+
+  if (originAccessStops.length === 0 || destAccessStops.length === 0) {
+    return [];
+  }
+
+  const boundedChains = discoverTopologyChains({
+    network,
+    originAccessStops,
+    destAccessStops,
+    maxWalkMeters,
+    maxTransfers,
+    maxChains: 28,
+  });
+
+  return evaluateAndRankChains(boundedChains);
 }
 
 // ---------- Fallback RAPTOR para fontes leves sem grafo de padrões (mocks unitários) ----------
@@ -553,9 +649,13 @@ async function planWithLegacyRaptor(
   const maxResults = request.maxResults ?? 10;
 
   const radiiToTry =
-    maxWalkMeters !== null ? [maxWalkMeters] : Array.from(PROGRESSIVE_WALK_RADII_METERS);
+    maxWalkMeters !== null ? [maxWalkMeters] : [1000, 3500, 5000];
+  const allUnboundedCandidates: PlannedItinerary[] = [];
 
   for (const radius of radiiToTry) {
+    if (maxWalkMeters === null && radius > 3500 && allUnboundedCandidates.length > 0) {
+      break;
+    }
     const originBox = boundingBoxAroundPoint(request.origin.lat, request.origin.lon, radius);
     const destBox = boundingBoxAroundPoint(
       request.destination.lat,
@@ -954,11 +1054,23 @@ async function planWithLegacyRaptor(
       });
     }
 
+    if (maxWalkMeters === null) {
+      allUnboundedCandidates.push(...candidates);
+      continue;
+    }
+
     const ranked = rankAndDeduplicateItineraries(candidates, {
       onlySingleFare: request.onlySingleFare,
       maxResults,
     });
     if (ranked.length > 0) return ranked;
+  }
+
+  if (maxWalkMeters === null && allUnboundedCandidates.length > 0) {
+    return rankAndDeduplicateItineraries(allUnboundedCandidates, {
+      onlySingleFare: request.onlySingleFare,
+      maxResults,
+    });
   }
 
   return [];

@@ -536,9 +536,9 @@ function MapCanvasInner({
               }}
               paint={{
                 'line-color': theme.walkLine,
-                'line-width': 3.5,
-                'line-dasharray': [2, 2],
-                'line-opacity': 0.9,
+                'line-width': 3,
+                'line-dasharray': [0.5, 2],
+                'line-opacity': 0.92,
               }}
             />
           </GeoJSONSource>

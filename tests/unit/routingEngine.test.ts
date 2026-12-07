@@ -1,6 +1,7 @@
 import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { Stop } from '@/domain/models/transit';
+import { categorizeRoutes } from '@/domain/routing/categorizeRoutes';
 import { classifyFareIntegration } from '@/domain/routing/fareIntegration';
 import { planTransitRoutes } from '@/domain/routing/raptor';
 import { computeItineraryScore, rankAndDeduplicateItineraries } from '@/domain/routing/scoring';
@@ -498,6 +499,107 @@ describe('Motor de Roteamento RMR (Caminhada, Integração, Score, RAPTOR & Geoc
       expect(nightRoutes[0]!.isNextShiftFallback).toBe(true);
       expect(nightRoutes[0]!.scheduleNotice).toMatch(/próximo turno/i);
     });
+
+    it('no modo maxWalkKm = null preserva rota de caminhada curta (<= 300 m) junto com expressa longa (> 2 km)', async () => {
+      // Origem (-8.000, -34.850) -> Destino (-8.080, -34.900), now = 09:55 (35700s)
+      // Rota curta a pé: parada perto (~250m + 28m = 278m), viagem lenta (~78 min total)
+      // Rota rápida longa a pé: parada longe (~2.02km + 28m > 2km, 27 min a pé), expresso 10 min (~38 min total)
+      const sNearO = makeStop('NEAR_O', 'Parada da Rua', -8.0018, -34.850, 'stop');
+      const sFarO = makeStop('FAR_O', 'Corredor Expresso', -8.0145, -34.850, 'stop');
+      const sNearD = makeStop('NEAR_D', 'Parada Destino', -8.0802, -34.900, 'stop');
+
+      const allStops = [sNearO, sFarO, sNearD];
+      const mockUnbounded: RoutingDataSource = {
+        getStopsInBoundingBox: async (b) =>
+          allStops.filter(
+            (s) =>
+              s.stopLat >= b.minLat &&
+              s.stopLat <= b.maxLat &&
+              s.stopLon >= b.minLon &&
+              s.stopLon <= b.maxLon
+          ),
+        getSiblingStationStops: async () => [],
+        getActiveServiceIdsForDate: async () => ['S1'],
+        getUpcomingDeparturesFromStops: async ({ stopIds, minDepartureSeconds, maxDepartureSeconds }) => {
+          const out = [];
+          const slowDep = 36000; // 10:00 (caminhada de 200s chega às 09:58:20)
+          const expressDep = 37380; // 10:23 (caminhada de ~27min chega às 10:21:54)
+          if (stopIds.includes('NEAR_O') && slowDep >= minDepartureSeconds && slowDep <= maxDepartureSeconds) {
+            out.push({
+              tripId: 'T_SLOW_SHORT_WALK',
+              routeId: 'R_LOCAL',
+              routeShortName: '100',
+              routeLongName: 'Local Bairro',
+              directionId: 0,
+              tripHeadsign: 'Destino',
+              shapeId: null,
+              boardStopId: 'NEAR_O',
+              boardStopSequence: 1,
+              arrivalSeconds: slowDep,
+              departureSeconds: slowDep,
+            });
+          }
+          if (stopIds.includes('FAR_O') && expressDep >= minDepartureSeconds && expressDep <= maxDepartureSeconds) {
+            out.push({
+              tripId: 'T_FAST_LONG_WALK',
+              routeId: 'R_EXPRESS',
+              routeShortName: '999',
+              routeLongName: 'Expresso Avenida',
+              directionId: 0,
+              tripHeadsign: 'Destino',
+              shapeId: null,
+              boardStopId: 'FAR_O',
+              boardStopSequence: 1,
+              arrivalSeconds: expressDep,
+              departureSeconds: expressDep,
+            });
+          }
+          return out;
+        },
+        getTripStopTimesWithStops: async (tripIds) => {
+          const map = new Map();
+          for (const tid of tripIds) {
+            if (tid === 'T_SLOW_SHORT_WALK') {
+              map.set(tid, {
+                tripId: tid,
+                stopTimes: [
+                  { tripId: tid, stopId: 'NEAR_O', arrivalSeconds: 36000, departureSeconds: 36000, stopSequence: 1, shapeDistTraveled: 0 },
+                  { tripId: tid, stopId: 'NEAR_D', arrivalSeconds: 40500, departureSeconds: 40500, stopSequence: 2, shapeDistTraveled: 8000 },
+                ],
+                stopsById: new Map([['NEAR_O', sNearO], ['NEAR_D', sNearD]]),
+              });
+            } else if (tid === 'T_FAST_LONG_WALK') {
+              map.set(tid, {
+                tripId: tid,
+                stopTimes: [
+                  { tripId: tid, stopId: 'FAR_O', arrivalSeconds: 37380, departureSeconds: 37380, stopSequence: 1, shapeDistTraveled: 0 },
+                  { tripId: tid, stopId: 'NEAR_D', arrivalSeconds: 37980, departureSeconds: 37980, stopSequence: 2, shapeDistTraveled: 7000 },
+                ],
+                stopsById: new Map([['FAR_O', sFarO], ['NEAR_D', sNearD]]),
+              });
+            }
+          }
+          return map;
+        },
+        getShapePoints: async () => [],
+      };
+
+      const routes = await planTransitRoutes(
+        {
+          origin: { label: 'Casa', lat: -8.0, lon: -34.85 },
+          destination: { label: 'Trabalho', lat: -8.08, lon: -34.90 },
+          now: new Date('2026-12-07T12:55:00.000Z'), // 09:55 Recife
+          maxWalkKm: null,
+        },
+        mockUnbounded
+      );
+
+      expect(routes).toHaveLength(2);
+      const categorized = categorizeRoutes(routes);
+      expect(categorized.winnersByCategory.least_walking?.totalWalkMeters).toBeLessThan(400);
+      expect(categorized.winnersByCategory.fastest?.legs.some((l) => l.kind === 'bus' && l.routeShortName === '999')).toBe(true);
+      expect(categorized.winnersByCategory.least_walking?.legs.some((l) => l.kind === 'bus' && l.routeShortName === '100')).toBe(true);
+    });
   });
 
   describe('HybridGeocodingProvider (SQLite Local + Photon + Nominatim fallback)', () => {
@@ -515,6 +617,9 @@ describe('Motor de Roteamento RMR (Caminhada, Integração, Score, RAPTOR & Geoc
 
     it('combina parada local com resultados Photon válidos dentro do bbox RMR', async () => {
       const fetchFn = jest.fn(async (url: string) => {
+        if (url.includes('nominatim.openstreetmap.org')) {
+          return { ok: true, json: async () => [] };
+        }
         expect(url).toContain('photon.komoot.io');
         return {
           ok: true,

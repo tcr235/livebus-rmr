@@ -116,6 +116,10 @@ const REAL_RMR_PAIRS = [
       const categorized = categorizeRoutes(routes);
       expect(categorized.highlighted.length).toBeGreaterThanOrEqual(2);
       expect(categorized.remaining.length).toBeGreaterThanOrEqual(1);
+      // Garante presença de rota com caminhada mais curta (<= 600 m) junto das expressas no modo Sem limite
+      const minWalk = Math.min(...routes.map((r) => r.totalWalkMeters));
+      expect(minWalk).toBeLessThanOrEqual(600);
+      expect(categorized.winnersByCategory.least_walking?.totalWalkMeters).toBe(minWalk);
       const allIds = [
         ...categorized.highlighted.map((c) => c.itinerary.id),
         ...categorized.remaining.map((r) => r.id),

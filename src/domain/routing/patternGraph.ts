@@ -153,6 +153,70 @@ export function findSpatialAccessStops(
   return Array.from(selected.values()).sort((a, b) => a.walkMeters - b.walkMeters);
 }
 
+/**
+ * Garante equilíbrio entre paradas imediatamente próximas ao usuário (<= 1 km)
+ * e grandes terminais/corredores mais distantes quando `maxWalkMeters === null`,
+ * evitando que paradas distantes expulsem as paradas menores da rua.
+ */
+export function findBalancedSpatialAccessStops(
+  network: RoutingPatternNetwork,
+  lat: number,
+  lon: number,
+  options: {
+    maxWalkMeters: number | null;
+    nearRadiusMeters?: number;
+    wideRadiusMeters?: number;
+    maxNearStops?: number;
+    maxWideHubs?: number;
+  }
+): SpatialAccessStop[] {
+  if (options.maxWalkMeters !== null) {
+    return findSpatialAccessStops(network, lat, lon, options.maxWalkMeters, 36);
+  }
+
+  const index = getOrBuildIndex(network);
+  const nearRadius = options.nearRadiusMeters ?? 1000;
+  const wideRadius = options.wideRadiusMeters ?? 3500;
+  const maxNearStops = options.maxNearStops ?? 36;
+  const maxWideHubs = options.maxWideHubs ?? 12;
+
+  const nearStops = findSpatialAccessStops(network, lat, lon, nearRadius, maxNearStops);
+  const wideAll = findSpatialAccessStops(network, lat, lon, wideRadius, 90);
+
+  const combined = new Map<string, SpatialAccessStop>();
+  for (const item of nearStops) {
+    combined.set(item.stop.stopId, item);
+  }
+
+  // Se houver menos de 12 paradas dentro de 1 km, garante no mínimo as 12 mais próximas no raio amplo
+  if (combined.size < 12) {
+    for (const item of wideAll) {
+      if (combined.size >= 12) break;
+      if (!combined.has(item.stop.stopId)) {
+        combined.set(item.stop.stopId, item);
+      }
+    }
+  }
+
+  // Adiciona hubs relevantes (TI, BRT ou pontos com >= 4 linhas) no raio amplo
+  let addedHubs = 0;
+  for (const item of wideAll) {
+    if (addedHubs >= maxWideHubs) break;
+    if (combined.has(item.stop.stopId)) continue;
+    const occCount = index.stopToOccurrences.get(item.stop.stopId)?.length ?? 0;
+    const isHub =
+      item.stop.stopCategory === 'ti' ||
+      item.stop.stopCategory === 'brt' ||
+      occCount >= 4;
+    if (isHub) {
+      combined.set(item.stop.stopId, item);
+      addedHubs += 1;
+    }
+  }
+
+  return Array.from(combined.values()).sort((a, b) => a.walkMeters - b.walkMeters);
+}
+
 function getTransferNeighbors(index: PatternIndex, stop: Stop): TopologyTransfer[] {
   const cached = index.neighborTransfersCache.get(stop.stopId);
   if (cached) return cached;
@@ -268,11 +332,21 @@ export function discoverTopologyChains(params: {
   }
 
   const bestBySignature = new Map<string, TopologyCandidateChain>();
+  const shortestWalkBySignature = new Map<string, TopologyCandidateChain>();
   const registerChain = (chain: TopologyCandidateChain) => {
     if (maxWalkMeters !== null && chain.totalWalkMeters > maxWalkMeters) return;
     const prev = bestBySignature.get(chain.signature);
     if (!prev || chain.estimatedScore < prev.estimatedScore) {
       bestBySignature.set(chain.signature, chain);
+    }
+    const prevWalk = shortestWalkBySignature.get(chain.signature);
+    if (
+      !prevWalk ||
+      chain.totalWalkMeters < prevWalk.totalWalkMeters ||
+      (chain.totalWalkMeters === prevWalk.totalWalkMeters &&
+        chain.estimatedDurationSeconds < prevWalk.estimatedDurationSeconds)
+    ) {
+      shortestWalkBySignature.set(chain.signature, chain);
     }
   };
 
@@ -521,7 +595,21 @@ export function discoverTopologyChains(params: {
     }
   }
 
-  const allChains = Array.from(bestBySignature.values());
+  const poolMap = new Map<string, TopologyCandidateChain>();
+  const chainInstanceKey = (ch: TopologyCandidateChain) =>
+    `${ch.signature}|${ch.originAccess.stop.stopId}|${ch.destAccess.stop.stopId}`;
+
+  for (const ch of bestBySignature.values()) {
+    poolMap.set(chainInstanceKey(ch), ch);
+  }
+  for (const ch of shortestWalkBySignature.values()) {
+    const scoreBest = bestBySignature.get(ch.signature);
+    if (!scoreBest || scoreBest.totalWalkMeters - ch.totalWalkMeters >= 150) {
+      poolMap.set(chainInstanceKey(ch), ch);
+    }
+  }
+
+  const allChains = Array.from(poolMap.values());
   if (allChains.length <= maxChains) {
     return allChains.sort((a, b) => a.estimatedScore - b.estimatedScore);
   }
@@ -531,8 +619,9 @@ export function discoverTopologyChains(params: {
     let added = 0;
     for (const ch of ordered) {
       if (selected.size >= maxChains || added >= limit) break;
-      if (!selected.has(ch.signature)) {
-        selected.set(ch.signature, ch);
+      const key = chainInstanceKey(ch);
+      if (!selected.has(key)) {
+        selected.set(key, ch);
         added += 1;
       }
     }
@@ -561,11 +650,11 @@ export function discoverTopologyChains(params: {
     return a.estimatedDurationSeconds - b.estimatedDurationSeconds;
   });
 
-  // Preserva diversidade Pareto (score equilibrado, menor caminhada, menos baldeações e economia)
+  // Preserva diversidade Pareto garantindo fatia dedicada às menores caminhadas
   addTop(byScore, 10);
-  addTop(byWalk, 6);
-  addTop(byTransfers, 6);
-  addTop(byEconomical, 6);
+  addTop(byWalk, 10);
+  addTop(byTransfers, 5);
+  addTop(byEconomical, 5);
   addTop(byScore, maxChains);
 
   return Array.from(selected.values()).sort((a, b) => a.estimatedScore - b.estimatedScore);

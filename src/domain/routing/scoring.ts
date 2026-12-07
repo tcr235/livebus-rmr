@@ -108,6 +108,21 @@ export function rankAndDeduplicateItineraries(
         : a.totalDurationSeconds - b.totalDurationSeconds
     );
 
+    // Garante mistura diversa em "Outras opções" incluindo opções de menor caminhada
+    const remainingByWalk = [...uniquePool].sort((a, b) =>
+      a.totalWalkMeters !== b.totalWalkMeters
+        ? a.totalWalkMeters - b.totalWalkMeters
+        : a.totalDurationSeconds - b.totalDurationSeconds
+    );
+    let walkAdded = 0;
+    for (const item of remainingByWalk) {
+      if (selectedById.size >= maxResults || walkAdded >= 3) break;
+      if (!selectedById.has(item.id)) {
+        selectedById.set(item.id, item);
+        walkAdded += 1;
+      }
+    }
+
     for (const item of uniquePool) {
       if (selectedById.size >= maxResults) break;
       if (!selectedById.has(item.id)) {
