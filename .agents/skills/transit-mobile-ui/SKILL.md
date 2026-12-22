@@ -44,6 +44,21 @@ Centralize todos os tokens em `src/theme/tokens.ts` com suporte a **tema claro (
 5. **HUD do Modo Foco (Tracking Ativo):**
    - Ao acompanhar um ônibus, recolher o Bottom Sheet e exibir um **card compacto fixo na parte inferior** contendo: badge da linha, ETA em destaque, distância na rota, selo explícito de origem (`Estimado · Trânsito moderado` ou `Tempo Real`) com ponto pulsante discreto e botão direto `Sair` (sem dialog de confirmação).
 
+## Padrões Cartográficos e Acabamento Visual (Nível Play Store)
+1. **Técnica Casing + Core em todas as rotas:**
+   - Sempre empilhar duas `<Layer type="line">` na mesma fonte GeoJSON:
+     - **Casing inferior:** `+3.5px` a `+4px` mais largo, `#FFFFFF` no tema claro e `#0F172A` no tema escuro, `line-cap: 'round'` e `line-join: 'round'`, para separar a rota das ruas e edifícios do mapa base.
+     - **Core superior:** cor de alto contraste (ônibus principal `#0057D9`, baldeação `#4F46E5`, terceiro trecho `#0284C7`, bike `#059669`, caminhada `#0F172A`/`#F8FAFC` com `line-dasharray: [0.6, 1.8]`).
+2. **Setas sutis de sentido:** adicionar `<Layer type="symbol">` com `symbol-placement: 'line'`, `symbol-spacing: 90` e `text-keep-upright: false` usando glifo limpo (`›`) sobre linhas ativas de ônibus e bike.
+3. **Hierarquia visual no Modo Foco / Rota Ativa:** reduzir automaticamente a opacidade de malhas secundárias (como ciclovias e ciclofaixas) para `0.25` quando houver prévia de linha, itinerário selecionado ou Modo Foco ativo.
+4. **Espessura e raios responsivos ao zoom:** usar `['interpolate', ['linear'], ['zoom'], ...]` em `line-width` e `circle-radius` para manter legibilidade proporcional em visão de bairro e de rua.
+5. **Anatomia do marcador de ônibus em movimento (Modo Foco):**
+   - Halo pulsante suave via Reanimated (`scale` + `opacity`) indicando acompanhamento ativo.
+   - Puck circular de alto contraste (`#0057D9`, borda branca `2.5dp`, sombra suave) com ícone `Bus` sempre na vertical (`0°`).
+   - Cone/ponteiro direcional na borda externa rotacionando suavemente conforme o `bearing` real (`0..360°`).
+   - Pill compacta acima do puck exibindo o código da linha com `tabular-nums` (nunca rotacionada).
+6. **Polimento de superfícies flutuantes:** escala consistente de `4/8dp`, raios unificados (`radii.lg` 16dp para painéis/sheets, `radii.md` 12dp para cards, `radii.pill` para controles/chips) e elevação suave padronizada em `src/theme/tokens.ts`.
+
 ## Microinterações e Acabamento Android
 - **Ícones:** use exclusivamente ícones vetoriais consistentes (`lucide-react-native`). **Nunca use emojis** como ícones de interface ou marcadores.
 - **Feedback tátil:** usar `expo-haptics` (`ImpactFeedbackStyle.Light`) ao selecionar parada, alternar filtro, favoritar ou entrar no Modo Foco.
