@@ -18,6 +18,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     permissions: [
       'ACCESS_FINE_LOCATION',
       'ACCESS_COARSE_LOCATION',
+      'POST_NOTIFICATIONS',
+      'FOREGROUND_SERVICE',
+      'FOREGROUND_SERVICE_DATA_SYNC',
     ],
   },
   plugins: [
@@ -31,6 +34,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       },
     ],
     '@maplibre/maplibre-react-native',
+    './plugins/withLiveBusTracking',
   ],
   extra: {
     dbVersion: '2.0.0',

@@ -8,6 +8,10 @@ export interface FocusTrackingState {
   activeSelection: FocusSelection | null;
   trackedBuses: TrackedBus[];
   activeShape: ShapePoint[];
+  initialEtaSeconds: number | null;
+  initialDistanceMeters: number | null;
+  keepWidgetOnExit: boolean;
+  isInPipMode: boolean;
   isLoading: boolean;
   lastUpdatedAt: number | null;
 
@@ -18,6 +22,8 @@ export interface FocusTrackingState {
     now?: Date
   ) => Promise<void>;
   refreshTracking: (provider: BusTrackingProvider, now?: Date) => Promise<void>;
+  toggleKeepWidgetOnExit: () => void;
+  setIsInPipMode: (isInPip: boolean) => void;
   stopTracking: () => void;
 }
 
@@ -26,12 +32,18 @@ export const useFocusTrackingStore = create<FocusTrackingState>((set, get) => ({
   activeSelection: null,
   trackedBuses: [],
   activeShape: [],
+  initialEtaSeconds: null,
+  initialDistanceMeters: null,
+  keepWidgetOnExit: true,
+  isInPipMode: false,
   isLoading: false,
   lastUpdatedAt: null,
 
   startTracking: async (selection, provider, transitRepo, now = new Date()) => {
     set({
       activeSelection: selection,
+      initialEtaSeconds: null,
+      initialDistanceMeters: null,
       isLoading: true,
     });
 
@@ -45,9 +57,12 @@ export const useFocusTrackingStore = create<FocusTrackingState>((set, get) => ({
       return;
     }
 
+    const firstBus = trackedBuses[0] ?? null;
     set({
       activeShape,
       trackedBuses,
+      initialEtaSeconds: firstBus ? Math.max(120, firstBus.etaSeconds) : null,
+      initialDistanceMeters: firstBus ? Math.max(200, firstBus.distanceToTargetMeters) : null,
       isLoading: false,
       lastUpdatedAt: now.getTime(),
     });
@@ -62,17 +77,31 @@ export const useFocusTrackingStore = create<FocusTrackingState>((set, get) => ({
     if (!get().activeSelection) {
       return;
     }
-    set({
+    const firstBus = trackedBuses[0] ?? null;
+    set((state) => ({
       trackedBuses,
+      initialEtaSeconds:
+        state.initialEtaSeconds ?? (firstBus ? Math.max(120, firstBus.etaSeconds) : null),
+      initialDistanceMeters:
+        state.initialDistanceMeters ??
+        (firstBus ? Math.max(200, firstBus.distanceToTargetMeters) : null),
       lastUpdatedAt: now.getTime(),
-    });
+    }));
   },
+
+  toggleKeepWidgetOnExit: () =>
+    set((state) => ({ keepWidgetOnExit: !state.keepWidgetOnExit })),
+
+  setIsInPipMode: (isInPip) => set({ isInPipMode: isInPip }),
 
   stopTracking: () =>
     set({
       activeSelection: null,
       trackedBuses: [],
       activeShape: [],
+      initialEtaSeconds: null,
+      initialDistanceMeters: null,
+      isInPipMode: false,
       isLoading: false,
       lastUpdatedAt: null,
     }),

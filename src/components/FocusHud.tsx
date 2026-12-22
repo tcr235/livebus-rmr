@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Radio, X } from 'lucide-react-native';
+import { Bus, MapPin, PictureInPicture2, Radio, X } from 'lucide-react-native';
 
+import { computeApproachProgress } from '@/domain/tracking/computeApproachProgress';
 import type { FocusSelection, TrackedBus } from '@/domain/models/transit';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
@@ -9,7 +10,11 @@ import { useTheme } from '@/theme/useTheme';
 interface FocusHudProps {
   selection: FocusSelection | null;
   trackedBuses: TrackedBus[];
+  initialEtaSeconds?: number | null;
+  initialDistanceMeters?: number | null;
+  keepWidgetOnExit?: boolean;
   bottomInset: number;
+  onToggleKeepWidgetOnExit?: () => void;
   onExit: () => void;
 }
 
@@ -32,9 +37,34 @@ function formatEta(etaSeconds: number, status: TrackedBus['status']): string {
   return `${mins} min`;
 }
 
-export function FocusHud({ selection, trackedBuses, bottomInset, onExit }: FocusHudProps) {
+export function FocusHud({
+  selection,
+  trackedBuses,
+  initialEtaSeconds = null,
+  initialDistanceMeters = null,
+  keepWidgetOnExit = true,
+  bottomInset,
+  onToggleKeepWidgetOnExit,
+  onExit,
+}: FocusHudProps) {
   const theme = useTheme();
   const primaryBus = trackedBuses[0] ?? null;
+
+  const progress = useMemo(() => {
+    if (!selection || !primaryBus) return null;
+    return computeApproachProgress({
+      routeShortName: selection.routeShortName,
+      stopName: selection.stop.stopName,
+      etaSeconds: primaryBus.etaSeconds,
+      distanceMeters: primaryBus.distanceToTargetMeters,
+      initialEtaSeconds,
+      initialDistanceMeters,
+      source: primaryBus.source,
+      trafficLabel: primaryBus.trafficLabel,
+    });
+  }, [initialDistanceMeters, initialEtaSeconds, primaryBus, selection]);
+
+  const progressRatio = progress ? Math.max(0.05, Math.min(1, progress.progressPercent / 100)) : 0;
 
   const trafficColor =
     primaryBus?.trafficLevel === 'intense'
@@ -144,6 +174,24 @@ export function FocusHud({ selection, trackedBuses, bottomInset, onExit }: Focus
           flexWrap: 'wrap',
           gap: spacing.sm,
         },
+        progressRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.xs,
+        },
+        progressTrack: {
+          flex: 1,
+          height: 6,
+          borderRadius: radii.pill,
+          backgroundColor: theme.surface.subtle,
+          overflow: 'hidden',
+        },
+        progressFill: {
+          width: `${Math.round(progressRatio * 100)}%`,
+          height: '100%',
+          borderRadius: radii.pill,
+          backgroundColor: progress?.isArriving ? theme.traffic.fluid : theme.accent.primary,
+        },
         sourceBadge: {
           flexDirection: 'row',
           alignItems: 'center',
@@ -169,8 +217,24 @@ export function FocusHud({ selection, trackedBuses, bottomInset, onExit }: Focus
           fontWeight: '700',
           color: trafficColor,
         },
+        widgetToggle: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingHorizontal: spacing.sm,
+          paddingVertical: 4,
+          borderRadius: radii.pill,
+          borderWidth: 1,
+          borderColor: keepWidgetOnExit ? theme.accent.primary : theme.surface.border,
+          backgroundColor: keepWidgetOnExit ? theme.accent.primarySoft : theme.surface.subtle,
+          gap: 4,
+        },
+        widgetToggleText: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '700',
+          color: keepWidgetOnExit ? theme.accent.primary : theme.surface.textSecondary,
+        },
       }),
-    [bottomInset, theme, trafficBg, trafficColor]
+    [bottomInset, keepWidgetOnExit, progress?.isArriving, progressRatio, theme, trafficBg, trafficColor]
   );
 
   if (!selection) {
@@ -211,6 +275,16 @@ export function FocusHud({ selection, trackedBuses, bottomInset, onExit }: Focus
         </Text>
       </View>
 
+      {progress ? (
+        <View style={styles.progressRow} testID="focus-hud-progress">
+          <Bus size={14} color={theme.accent.primary} />
+          <View style={styles.progressTrack}>
+            <View style={styles.progressFill} />
+          </View>
+          <MapPin size={14} color={theme.traffic.fluid} />
+        </View>
+      ) : null}
+
       <View style={styles.badgesRow}>
         <View style={styles.sourceBadge} testID="focus-hud-source-badge">
           <Radio
@@ -226,6 +300,23 @@ export function FocusHud({ selection, trackedBuses, bottomInset, onExit }: Focus
           <View style={styles.trafficBadge} testID="focus-hud-traffic-badge">
             <Text style={styles.trafficText}>{primaryBus.trafficLabel}</Text>
           </View>
+        ) : null}
+
+        {onToggleKeepWidgetOnExit ? (
+          <Pressable
+            testID="focus-keep-widget-toggle"
+            style={styles.widgetToggle}
+            onPress={onToggleKeepWidgetOnExit}
+            accessibilityLabel="Alternar widget ao sair do aplicativo"
+          >
+            <PictureInPicture2
+              size={13}
+              color={keepWidgetOnExit ? theme.accent.primary : theme.surface.textSecondary}
+            />
+            <Text style={styles.widgetToggleText}>
+              {keepWidgetOnExit ? 'Widget ativo ao sair' : 'Manter widget ao sair'}
+            </Text>
+          </Pressable>
         ) : null}
       </View>
     </View>
