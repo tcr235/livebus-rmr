@@ -53,4 +53,19 @@ export class FavoritesRepository {
     );
     return true;
   }
+
+  async getPreference(key: string): Promise<string | null> {
+    const row = await this.db.getFirstAsync<{ value: string }>(
+      'SELECT value FROM user_preferences WHERE key = ?',
+      [key]
+    );
+    return row?.value ?? null;
+  }
+
+  async setPreference(key: string, value: string): Promise<void> {
+    await this.db.runAsync(
+      'INSERT OR REPLACE INTO user_preferences (key, value) VALUES (?, ?)',
+      [key, value]
+    );
+  }
 }

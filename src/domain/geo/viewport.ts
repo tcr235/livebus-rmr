@@ -3,6 +3,7 @@ import type { BoundingBox, StopCategory } from '@/domain/models/transit';
 export const STOPS_MIN_ZOOM = 13.5;
 export const TI_BRT_MIN_ZOOM = STOPS_MIN_ZOOM;
 export const REGULAR_STOPS_MIN_ZOOM = STOPS_MIN_ZOOM;
+export const BIKE_STATIONS_MIN_ZOOM = 13.0;
 export const VIEWPORT_BUFFER_RATIO = 0.15;
 export const VIEWPORT_DEBOUNCE_MS = 250;
 
@@ -50,6 +51,10 @@ export function isBoundingBoxContained(inner: BoundingBox, outer: BoundingBox): 
   );
 }
 
+export function isPointInBoundingBox(lat: number, lon: number, bbox: BoundingBox): boolean {
+  return lat >= bbox.minLat && lat <= bbox.maxLat && lon >= bbox.minLon && lon <= bbox.maxLon;
+}
+
 export function resolveViewportStopCategories(zoom: number): StopCategory[] {
   if (zoom < STOPS_MIN_ZOOM) {
     return [];
@@ -72,6 +77,10 @@ export function shouldReloadViewport(
   }
   const nextCategories = resolveViewportStopCategories(nextZoom);
   if (!sameCategorySet(prev.categories, nextCategories)) {
+    return true;
+  }
+  // Atualiza o loadedBbox ao cruzar o limiar das estações de bike (13.0)
+  if ((prev.zoom >= BIKE_STATIONS_MIN_ZOOM) !== (nextZoom >= BIKE_STATIONS_MIN_ZOOM)) {
     return true;
   }
   return !isBoundingBoxContained(nextBbox, prev.loadedBbox);
