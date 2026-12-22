@@ -6,7 +6,7 @@ export type RouteCategoryKey =
   | 'cheapest'
   | 'fewest_transfers';
 
-export type RouteCategoryFilter = 'all' | RouteCategoryKey;
+export type RouteCategoryFilter = 'all' | RouteCategoryKey | 'multimodal_bike';
 
 export interface RouteCategoryMeta {
   key: RouteCategoryKey;
@@ -22,6 +22,7 @@ export interface CategorizedRouteCard {
 export interface CategorizedRoutesResult {
   highlighted: CategorizedRouteCard[];
   remaining: PlannedItinerary[];
+  bonusBike: PlannedItinerary[];
   winnersByCategory: Record<RouteCategoryKey, PlannedItinerary | null>;
 }
 
@@ -96,6 +97,11 @@ function compareCheapest(a: PlannedItinerary, b: PlannedItinerary): number {
   if (a.fareInfo.fareCount !== b.fareInfo.fareCount) {
     return a.fareInfo.fareCount - b.fareInfo.fareCount;
   }
+  const aBikeCost = a.isMultimodalBike ? 1 : 0;
+  const bBikeCost = b.isMultimodalBike ? 1 : 0;
+  if (aBikeCost !== bBikeCost) {
+    return aBikeCost - bBikeCost;
+  }
   if (a.fareInfo.isSingleFare !== b.fareInfo.isSingleFare) {
     return a.fareInfo.isSingleFare ? -1 : 1;
   }
@@ -150,14 +156,15 @@ function pickWinner(
 }
 
 /**
- * Organiza os itinerários em destaques por categoria (sem duplicar a mesma rota)
- * e lista restante ordenada por score equilibrado.
+ * Organiza os itinerários em destaques por categoria, rotas restantes de ônibus
+ * e seção bônus Ônibus + Bike (promovendo automaticamente quando uma rota multimodal vence categoria).
  */
 export function categorizeRoutes(itineraries: readonly PlannedItinerary[]): CategorizedRoutesResult {
   if (itineraries.length === 0) {
     return {
       highlighted: [],
       remaining: [],
+      bonusBike: [],
       winnersByCategory: {
         fastest: null,
         least_walking: null,
@@ -167,11 +174,36 @@ export function categorizeRoutes(itineraries: readonly PlannedItinerary[]): Cate
     };
   }
 
+  const busOnly = itineraries.filter((it) => !it.isMultimodalBike);
+  const bikeRoutes = itineraries.filter((it) => Boolean(it.isMultimodalBike));
+
+  const busFastest = pickWinner(busOnly, compareFastest);
+  const busLeastWalk = pickWinner(busOnly, compareLeastWalking);
+  const busCheapest = pickWinner(busOnly, compareCheapest);
+  const busFewestTransfers = pickWinner(busOnly, compareFewestTransfers);
+
+  const bikeFastest = pickWinner(bikeRoutes, compareFastest);
+  const bikeLeastWalk = pickWinner(bikeRoutes, compareLeastWalking);
+  const bikeCheapest = pickWinner(bikeRoutes, compareCheapest);
+
+  // Promoção merecida: Ônibus + Bike só substitui destaque se superar estritamente as rotas de ônibus (ou não houver ônibus)
   const winnersByCategory: Record<RouteCategoryKey, PlannedItinerary | null> = {
-    fastest: pickWinner(itineraries, compareFastest),
-    least_walking: pickWinner(itineraries, compareLeastWalking),
-    cheapest: pickWinner(itineraries, compareCheapest),
-    fewest_transfers: pickWinner(itineraries, compareFewestTransfers),
+    fastest:
+      !busFastest ||
+      (bikeFastest && bikeFastest.totalDurationSeconds < busFastest.totalDurationSeconds)
+        ? bikeFastest ?? busFastest
+        : busFastest,
+    least_walking:
+      !busLeastWalk ||
+      (bikeLeastWalk && bikeLeastWalk.totalWalkMeters < busLeastWalk.totalWalkMeters)
+        ? bikeLeastWalk ?? busLeastWalk
+        : busLeastWalk,
+    cheapest:
+      !busCheapest ||
+      (bikeCheapest && bikeCheapest.fareInfo.fareCount < busCheapest.fareInfo.fareCount)
+        ? bikeCheapest ?? busCheapest
+        : busCheapest,
+    fewest_transfers: busFewestTransfers ?? pickWinner(itineraries, compareFewestTransfers),
   };
 
   const highlighted: CategorizedRouteCard[] = [];
@@ -195,13 +227,18 @@ export function categorizeRoutes(itineraries: readonly PlannedItinerary[]): Cate
     }
   }
 
-  const remaining = itineraries
+  const remaining = busOnly
+    .filter((item) => !cardById.has(item.id))
+    .sort(compareBalanced);
+
+  const bonusBike = bikeRoutes
     .filter((item) => !cardById.has(item.id))
     .sort(compareBalanced);
 
   return {
     highlighted,
     remaining,
+    bonusBike,
     winnersByCategory,
   };
 }
@@ -209,17 +246,31 @@ export function categorizeRoutes(itineraries: readonly PlannedItinerary[]): Cate
 export function filterCategorizedRoutes(
   result: CategorizedRoutesResult,
   filter: RouteCategoryFilter
-): { highlighted: CategorizedRouteCard[]; remaining: PlannedItinerary[] } {
+): {
+  highlighted: CategorizedRouteCard[];
+  remaining: PlannedItinerary[];
+  bonusBike: PlannedItinerary[];
+} {
   if (filter === 'all') {
     return {
       highlighted: result.highlighted,
       remaining: result.remaining,
+      bonusBike: result.bonusBike,
+    };
+  }
+
+  if (filter === 'multimodal_bike') {
+    const promotedBikes = result.highlighted.filter((c) => Boolean(c.itinerary.isMultimodalBike));
+    return {
+      highlighted: promotedBikes,
+      remaining: [],
+      bonusBike: result.bonusBike,
     };
   }
 
   const winner = result.winnersByCategory[filter];
   if (!winner) {
-    return { highlighted: [], remaining: [] };
+    return { highlighted: [], remaining: [], bonusBike: [] };
   }
 
   const highlightedCard = result.highlighted.find((card) => card.itinerary.id === winner.id);
@@ -231,5 +282,6 @@ export function filterCategorizedRoutes(
       },
     ],
     remaining: [],
+    bonusBike: [],
   };
 }

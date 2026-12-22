@@ -4,9 +4,11 @@ import BottomSheet, { BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import {
   ArrowLeft,
   ArrowRightLeft,
+  Bike,
   Bus,
   Footprints,
   Navigation,
+  Radio,
   Wallet,
   X,
   Zap,
@@ -22,7 +24,7 @@ import {
 } from '@/domain/routing/categorizeRoutes';
 import type { BusLeg, PlannedItinerary } from '@/domain/routing/types';
 import { formatWalkDistance } from '@/domain/routing/walking';
-import { radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
 interface RouteResultsSheetProps {
@@ -34,12 +36,13 @@ interface RouteResultsSheetProps {
   selectedItinerary: PlannedItinerary | null;
   error: string | null;
   onSelectItinerary: (itinerary: PlannedItinerary) => void;
+  onTrackItineraryBus?: (itinerary: PlannedItinerary) => void;
   onBackToList: () => void;
   onIncreaseWalkLimit: () => void;
   onCloseRoute: () => void;
 }
 
-const FILTER_OPTIONS: { key: RouteCategoryFilter; label: string }[] = [
+const BASE_FILTER_OPTIONS: { key: RouteCategoryFilter; label: string }[] = [
   { key: 'all', label: 'Todas' },
   ...ROUTE_CATEGORY_ORDER.map((key) => ({
     key,
@@ -61,6 +64,7 @@ export function RouteResultsSheet({
   selectedItinerary,
   error,
   onSelectItinerary,
+  onTrackItineraryBus,
   onBackToList,
   onIncreaseWalkLimit,
   onCloseRoute,
@@ -75,6 +79,19 @@ export function RouteResultsSheet({
   });
   const activeFilter: RouteCategoryFilter =
     filterState.key === itinerariesKey ? filterState.filter : 'all';
+
+  const hasMultimodalBike = useMemo(
+    () => itineraries.some((it) => Boolean(it.isMultimodalBike)),
+    [itineraries]
+  );
+
+  const filterOptions = useMemo(
+    () =>
+      hasMultimodalBike
+        ? [...BASE_FILTER_OPTIONS, { key: 'multimodal_bike' as const, label: 'Ônibus + Bike' }]
+        : BASE_FILTER_OPTIONS,
+    [hasMultimodalBike]
+  );
 
   const categorized = useMemo(() => categorizeRoutes(itineraries), [itineraries]);
   const filtered = useMemo(
@@ -107,6 +124,11 @@ export function RouteResultsSheet({
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: spacing.sm,
+        },
+        sectionTitleRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.xs,
         },
         sectionTitle: {
           fontSize: typography.sizes.subtitle,
@@ -152,10 +174,12 @@ export function RouteResultsSheet({
           borderColor: theme.surface.border,
           padding: spacing.md,
           gap: spacing.sm,
+          ...elevation.card,
         },
         highlightedCard: {
           borderColor: theme.accent.primary,
           borderWidth: 1.5,
+          ...elevation.floating,
         },
         categoryBadgesRow: {
           flexDirection: 'row',
@@ -172,7 +196,7 @@ export function RouteResultsSheet({
           borderRadius: radii.pill,
         },
         categoryBadgeText: {
-          fontSize: 11,
+          fontSize: typography.sizes.caption,
           fontWeight: '800',
         },
         cardTopRow: {
@@ -214,6 +238,20 @@ export function RouteResultsSheet({
           paddingVertical: 3,
           borderRadius: radii.sm,
           backgroundColor: theme.lineBadge.defaultBg,
+        },
+        bikePill: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          paddingHorizontal: spacing.sm,
+          paddingVertical: 3,
+          borderRadius: radii.sm,
+          backgroundColor: theme.micromobility.bikeSoft,
+        },
+        bikePillText: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '800',
+          color: theme.micromobility.bike,
         },
         linePillText: {
           fontSize: typography.sizes.caption,
@@ -301,6 +339,20 @@ export function RouteResultsSheet({
           fontWeight: '700',
           color: theme.traffic.intense,
         },
+        trackBusBtn: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: touchTargetMin - 4,
+          borderRadius: radii.pill,
+          backgroundColor: theme.accent.primary,
+          gap: spacing.xs,
+        },
+        trackBusBtnText: {
+          fontSize: typography.sizes.body,
+          fontWeight: '700',
+          color: theme.accent.primaryText,
+        },
         noteText: {
           fontSize: typography.sizes.caption,
           color: theme.surface.textSecondary,
@@ -359,29 +411,13 @@ export function RouteResultsSheet({
   const getCategoryStyle = (category: RouteCategoryKey) => {
     switch (category) {
       case 'fastest':
-        return {
-          bg: theme.accent.primarySoft,
-          fg: theme.accent.primary,
-          Icon: Zap,
-        };
+        return { bg: theme.accent.primarySoft, fg: theme.accent.primary, Icon: Zap };
       case 'least_walking':
-        return {
-          bg: theme.traffic.fluidSoft,
-          fg: theme.traffic.fluid,
-          Icon: Footprints,
-        };
+        return { bg: theme.traffic.fluidSoft, fg: theme.traffic.fluid, Icon: Footprints };
       case 'cheapest':
-        return {
-          bg: theme.fareBadge.infoSoft,
-          fg: theme.fareBadge.info,
-          Icon: Wallet,
-        };
+        return { bg: theme.fareBadge.infoSoft, fg: theme.fareBadge.info, Icon: Wallet };
       case 'fewest_transfers':
-        return {
-          bg: theme.stopCategory.tiSoft,
-          fg: theme.stopCategory.ti,
-          Icon: ArrowRightLeft,
-        };
+        return { bg: theme.stopCategory.tiSoft, fg: theme.stopCategory.ti, Icon: ArrowRightLeft };
     }
   };
 
@@ -391,14 +427,14 @@ export function RouteResultsSheet({
     categories: readonly RouteCategoryKey[] = []
   ) => {
     const fs = getFareStyle(item.fareInfo.badgeTone);
-    const busLegs = item.legs.filter((l): l is BusLeg => l.kind === 'bus');
-    const isHighlighted = categories.length > 0;
+    const hasCategories = categories.length > 0;
+    const isHighlighted = hasCategories || Boolean(item.isMultimodalBike);
 
     return (
       <Pressable
         key={item.id}
         testID={`itinerary-card-${cardIndex}`}
-        style={[styles.card, isHighlighted && styles.highlightedCard]}
+        style={[styles.card, hasCategories && styles.highlightedCard]}
         onPress={() => onSelectItinerary(item)}
       >
         {isHighlighted ? (
@@ -417,6 +453,17 @@ export function RouteResultsSheet({
                 </View>
               );
             })}
+            {item.isMultimodalBike ? (
+              <View
+                testID="category-badge-multimodal_bike"
+                style={[styles.categoryBadge, { backgroundColor: theme.micromobility.bikeSoft }]}
+              >
+                <Bike size={12} color={theme.micromobility.bike} />
+                <Text style={[styles.categoryBadgeText, { color: theme.micromobility.bike }]}>
+                  Ônibus + Bike
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -435,14 +482,23 @@ export function RouteResultsSheet({
         </View>
 
         <View style={styles.linesRow}>
-          {busLegs.map((leg, legIdx) => (
-            <React.Fragment key={`${leg.tripId}-${legIdx}`}>
-              <View style={styles.linePill}>
-                <Text style={styles.linePillText}>{leg.routeShortName}</Text>
-              </View>
-              {legIdx < busLegs.length - 1 ? <Text style={styles.timeRangeText}>→</Text> : null}
-            </React.Fragment>
-          ))}
+          {item.legs
+            .filter((l) => l.kind === 'bus' || l.kind === 'bike')
+            .map((leg, legIdx, arr) => (
+              <React.Fragment key={`pill-${legIdx}`}>
+                {leg.kind === 'bike' ? (
+                  <View style={styles.bikePill}>
+                    <Bike size={12} color={theme.micromobility.bike} />
+                    <Text style={styles.bikePillText}>Bike PE</Text>
+                  </View>
+                ) : (
+                  <View style={styles.linePill}>
+                    <Text style={styles.linePillText}>{leg.routeShortName}</Text>
+                  </View>
+                )}
+                {legIdx < arr.length - 1 ? <Text style={styles.timeRangeText}>→</Text> : null}
+              </React.Fragment>
+            ))}
         </View>
 
         <View style={styles.badgeRow}>
@@ -461,6 +517,8 @@ export function RouteResultsSheet({
       </Pressable>
     );
   };
+
+  const firstBusLeg = selectedItinerary?.legs.find((l): l is BusLeg => l.kind === 'bus') ?? null;
 
   return (
     <BottomSheet
@@ -520,6 +578,19 @@ export function RouteResultsSheet({
               <Text style={styles.noteText}>{selectedItinerary.fareInfo.note}</Text>
             ) : null}
 
+            {firstBusLeg && onTrackItineraryBus ? (
+              <Pressable
+                testID="itinerary-track-bus-button"
+                style={styles.trackBusBtn}
+                onPress={() => onTrackItineraryBus(selectedItinerary)}
+              >
+                <Radio size={16} color={theme.accent.primaryText} />
+                <Text style={styles.trackBusBtnText}>
+                  Acompanhar linha {firstBusLeg.routeShortName} ao vivo
+                </Text>
+              </Pressable>
+            ) : null}
+
             {selectedItinerary.legs.map((leg, idx) =>
               leg.kind === 'walk' ? (
                 <View key={`leg-${idx}`} style={styles.stepCard}>
@@ -532,6 +603,19 @@ export function RouteResultsSheet({
                     </Text>
                     <Text style={styles.stepSub}>
                       ~{formatDurationMinutes(leg.durationSeconds)} de deslocamento
+                    </Text>
+                  </View>
+                </View>
+              ) : leg.kind === 'bike' ? (
+                <View key={`leg-${idx}`} style={styles.stepCard}>
+                  <Bike size={18} color={theme.micromobility.bike} />
+                  <View style={styles.stepBody}>
+                    <Text style={styles.stepTitle}>
+                      Pedalar Bike PE ({leg.fromStation.name} → {leg.toStation.name})
+                    </Text>
+                    <Text style={styles.stepSub}>
+                      {formatWalkDistance(leg.distanceMeters)} · ~
+                      {formatDurationMinutes(leg.durationSeconds)} (com retirada e devolução)
                     </Text>
                   </View>
                 </View>
@@ -586,7 +670,7 @@ export function RouteResultsSheet({
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.chipsRow}
             >
-              {FILTER_OPTIONS.map((opt) => {
+              {filterOptions.map((opt) => {
                 const selected = activeFilter === opt.key;
                 return (
                   <Pressable
@@ -603,28 +687,50 @@ export function RouteResultsSheet({
               })}
             </ScrollView>
 
-            <View style={{ gap: spacing.sm }} testID="highlighted-routes-section">
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionTitle}>
-                  {activeFilter === 'all'
-                    ? 'Melhores opções por categoria'
-                    : ROUTE_CATEGORY_META[activeFilter].label}
-                </Text>
-                <Text style={styles.sectionCount}>
-                  {filtered.highlighted.length + filtered.remaining.length} opções
-                </Text>
-              </View>
+            {filtered.highlighted.length > 0 ? (
+              <View style={{ gap: spacing.sm }} testID="highlighted-routes-section">
+                <View style={styles.sectionHeaderRow}>
+                  <Text style={styles.sectionTitle}>
+                    {activeFilter === 'all'
+                      ? 'Melhores opções por categoria'
+                      : activeFilter === 'multimodal_bike'
+                        ? 'Ônibus + Bike em destaque'
+                        : ROUTE_CATEGORY_META[activeFilter].label}
+                  </Text>
+                  <Text style={styles.sectionCount}>
+                    {filtered.highlighted.length +
+                      filtered.remaining.length +
+                      filtered.bonusBike.length}{' '}
+                    opções
+                  </Text>
+                </View>
 
-              {filtered.highlighted.map((card, idx) =>
-                renderItineraryCard(card.itinerary, idx, card.categories)
-              )}
-            </View>
+                {filtered.highlighted.map((card, idx) =>
+                  renderItineraryCard(card.itinerary, idx, card.categories)
+                )}
+              </View>
+            ) : null}
 
             {filtered.remaining.length > 0 ? (
               <View style={{ gap: spacing.sm }} testID="remaining-routes-section">
                 <Text style={styles.sectionTitle}>Outras opções</Text>
                 {filtered.remaining.map((item, remIdx) =>
                   renderItineraryCard(item, filtered.highlighted.length + remIdx)
+                )}
+              </View>
+            ) : null}
+
+            {filtered.bonusBike.length > 0 ? (
+              <View style={{ gap: spacing.sm }} testID="bonus-bike-routes-section">
+                <View style={styles.sectionTitleRow}>
+                  <Bike size={18} color={theme.micromobility.bike} />
+                  <Text style={styles.sectionTitle}>Bônus · Ônibus + Bike</Text>
+                </View>
+                {filtered.bonusBike.map((item, bIdx) =>
+                  renderItineraryCard(
+                    item,
+                    filtered.highlighted.length + filtered.remaining.length + bIdx
+                  )
                 )}
               </View>
             ) : null}

@@ -72,11 +72,27 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
     calendarDates: CalendarDateEntry[];
   } | null = null;
   private patternNetworkCache: RoutingPatternNetwork | null = null;
+  private activeRoutesCache = new Map<string, Set<string>>();
 
   constructor(
     private readonly db: SqliteExecutor,
     private readonly repo: TransitRepository
   ) {}
+
+  private async getActiveRouteIdsForServices(serviceIds: readonly string[]): Promise<Set<string>> {
+    const key = Array.from(serviceIds).sort().join('|');
+    const cached = this.activeRoutesCache.get(key);
+    if (cached) {
+      return cached;
+    }
+    const rows = await this.db.getAllAsync<{ route_id: string }>(
+      `SELECT DISTINCT route_id FROM trips WHERE service_id IN (${placeholders(serviceIds.length)})`,
+      serviceIds
+    );
+    const routeSet = new Set(rows.map((r) => r.route_id));
+    this.activeRoutesCache.set(key, routeSet);
+    return routeSet;
+  }
 
   async getStopsInBoundingBox(bbox: BoundingBox): Promise<Stop[]> {
     return this.repo.getStopsInBoundingBox(bbox);
@@ -251,6 +267,11 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
     maxDepartureSeconds: number;
   }): Promise<RoutingDepartureCandidate | null> {
     if (params.serviceIds.length === 0) return null;
+
+    const activeRoutes = await this.getActiveRouteIdsForServices(params.serviceIds);
+    if (!activeRoutes.has(params.routeId)) {
+      return null;
+    }
 
     const effectiveStopIds = await this.repo.resolveEffectiveStopIds(params.stopId);
     const row = await this.db.getFirstAsync<{

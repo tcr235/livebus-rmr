@@ -4,10 +4,15 @@ import * as Haptics from 'expo-haptics';
 
 import type { GeocodingPlace, GeocodingProvider } from '@/data/geocoding/types';
 import {
+  type BikeRouteProvider,
+  enrichItineraryBikeLegs,
+} from '@/data/routing/bikeRouteProvider';
+import {
   enrichItineraryWalkLegs,
   type WalkingRouteProvider,
 } from '@/data/routing/walkingRouteProvider';
 import { computeItineraryBounds } from '@/domain/geo/routeGeoJson';
+import type { BikeStation } from '@/domain/models/micromobility';
 import type { PlannedItinerary, RouteEndpoint, RoutingDataSource } from '@/domain/routing/types';
 import { type RoutePickerField, useRoutePlannerStore } from '@/store/routePlannerStore';
 
@@ -21,6 +26,8 @@ interface RoutePlannerOverlayProps {
   dataSource: RoutingDataSource;
   geocodingProvider: GeocodingProvider;
   walkingRouteProvider: WalkingRouteProvider;
+  bikeRouteProvider: BikeRouteProvider;
+  bikeStations: readonly BikeStation[];
   defaultOrigin: RouteEndpoint;
   mapCenter: { lat: number; lon: number };
   isMapDragging: boolean;
@@ -28,6 +35,7 @@ interface RoutePlannerOverlayProps {
   onFocusBounds: (bounds: [number, number, number, number]) => void;
   onFocusCamera: (lon: number, lat: number, zoom?: number) => void;
   onRequestCurrentLocation?: () => Promise<RouteEndpoint>;
+  onTrackItineraryBus?: (itinerary: PlannedItinerary) => void;
 }
 
 function triggerHaptic(): void {
@@ -40,6 +48,8 @@ function RoutePlannerOverlayContent({
   dataSource,
   geocodingProvider,
   walkingRouteProvider,
+  bikeRouteProvider,
+  bikeStations,
   defaultOrigin,
   mapCenter,
   isMapDragging,
@@ -47,6 +57,7 @@ function RoutePlannerOverlayContent({
   onFocusBounds,
   onFocusCamera,
   onRequestCurrentLocation,
+  onTrackItineraryBus,
 }: RoutePlannerOverlayProps) {
   const {
     origin,
@@ -118,8 +129,17 @@ function RoutePlannerOverlayContent({
     if (!origin || !destination) {
       return;
     }
-    void calculateRoutes(dataSource, nowProvider());
-  }, [calculateRoutes, dataSource, destination, maxWalkKm, nowProvider, onlySingleFare, origin]);
+    void calculateRoutes(dataSource, nowProvider(), bikeStations);
+  }, [
+    bikeStations,
+    calculateRoutes,
+    dataSource,
+    destination,
+    maxWalkKm,
+    nowProvider,
+    onlySingleFare,
+    origin,
+  ]);
 
   // Coordenadas ativas do pino no mapa (derivadas do centro atual após qualquer movimento)
   const activePinCoords = useMemo<{ lat: number; lon: number } | null>(() => {
@@ -179,7 +199,7 @@ function RoutePlannerOverlayContent({
     };
   }, [activePinCoords, activePinKey, geocodingProvider, isMapDragging, pickingField]);
 
-  // Enriquece trechos a pé da rota aberta com geometria real de calçadas/ruas (OSRM routed-foot)
+  // Enriquece trechos a pé (routed-foot) e de bike (routed-bike) da rota aberta
   const selectedItineraryId = selectedItinerary?.id ?? null;
   const needsFootEnrichment = Boolean(
     selectedItinerary?.legs.some(
@@ -190,20 +210,37 @@ function RoutePlannerOverlayContent({
         (l.fromLat !== l.toLat || l.fromLon !== l.toLon)
     )
   );
+  const needsBikeEnrichment = Boolean(
+    selectedItinerary?.legs.some(
+      (l) => l.kind === 'bike' && l.isExactBikeRoute === false
+    )
+  );
   useEffect(() => {
-    if (!selectedItinerary || !selectedItineraryId || !needsFootEnrichment) {
+    if (!selectedItinerary || !selectedItineraryId || (!needsFootEnrichment && !needsBikeEnrichment)) {
       return;
     }
     const controller = new AbortController();
-    void enrichItineraryWalkLegs(selectedItinerary, walkingRouteProvider, {
-      signal: controller.signal,
-    }).then((enriched) => {
-      if (!controller.signal.aborted) {
-        updateSelectedItinerary(enriched);
+    const runEnrich = async () => {
+      let current = selectedItinerary;
+      if (needsFootEnrichment) {
+        current = await enrichItineraryWalkLegs(current, walkingRouteProvider, {
+          signal: controller.signal,
+        });
       }
-    });
+      if (needsBikeEnrichment && !controller.signal.aborted) {
+        current = await enrichItineraryBikeLegs(current, bikeRouteProvider, {
+          signal: controller.signal,
+        });
+      }
+      if (!controller.signal.aborted) {
+        updateSelectedItinerary(current);
+      }
+    };
+    void runEnrich();
     return () => controller.abort();
   }, [
+    bikeRouteProvider,
+    needsBikeEnrichment,
     needsFootEnrichment,
     selectedItinerary,
     selectedItineraryId,
@@ -427,6 +464,7 @@ function RoutePlannerOverlayContent({
         selectedItinerary={selectedItinerary}
         error={error}
         onSelectItinerary={handleSelectItinerary}
+        onTrackItineraryBus={onTrackItineraryBus}
         onBackToList={() => {
           triggerHaptic();
           selectItinerary(null);

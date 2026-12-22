@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import type { BikeStation } from '@/domain/models/micromobility';
+import { planMultimodalBikeRoutes } from '@/domain/routing/multimodalBikeRouter';
 import { planTransitRoutes } from '@/domain/routing/raptor';
 import type {
   PlannedItinerary,
@@ -36,7 +38,11 @@ export interface RoutePlannerState {
   toggleOnlySingleFare: () => void;
   selectItinerary: (itinerary: PlannedItinerary | null) => void;
   updateSelectedItinerary: (itinerary: PlannedItinerary) => void;
-  calculateRoutes: (dataSource: RoutingDataSource, now: Date) => Promise<void>;
+  calculateRoutes: (
+    dataSource: RoutingDataSource,
+    now: Date,
+    bikeStations?: readonly BikeStation[]
+  ) => Promise<void>;
   reset: () => void;
 }
 
@@ -132,7 +138,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
       };
     }),
 
-  calculateRoutes: async (dataSource, now) => {
+  calculateRoutes: async (dataSource, now, bikeStations = []) => {
     const { origin, destination, maxWalkKm, onlySingleFare } = get();
     if (!origin || !destination) {
       return;
@@ -142,18 +148,27 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
     set({ isPlanning: true, error: null, requestSeq: seq });
 
     try {
-      const itineraries = await planTransitRoutes(
-        {
-          origin,
-          destination,
-          now,
-          maxWalkKm,
-          onlySingleFare,
-          maxTransfers: 2,
-          maxResults: 10,
-        },
-        dataSource
-      );
+      const request = {
+        origin,
+        destination,
+        now,
+        maxWalkKm,
+        onlySingleFare,
+        maxTransfers: 2,
+        maxResults: 10,
+      };
+      const [busItineraries, bikeItineraries] = await Promise.all([
+        planTransitRoutes(request, dataSource),
+        bikeStations.length >= 2
+          ? planMultimodalBikeRoutes({
+              request,
+              dataSource,
+              bikeStations,
+              maxResults: 2,
+            }).catch(() => [] as PlannedItinerary[])
+          : Promise.resolve([] as PlannedItinerary[]),
+      ]);
+      const itineraries = [...busItineraries, ...bikeItineraries];
       if (get().requestSeq !== seq) {
         return;
       }

@@ -1,3 +1,4 @@
+import type { BikeStation } from '@/domain/models/micromobility';
 import type { BoundingBox, DayOfWeekKey, ShapePoint, Stop, StopTime } from '@/domain/models/transit';
 
 export interface RouteEndpoint {
@@ -46,7 +47,17 @@ export interface BusLeg {
   geometry: { lat: number; lon: number }[];
 }
 
-export type ItineraryLeg = WalkLeg | BusLeg;
+export interface BikeLeg {
+  kind: 'bike';
+  fromStation: BikeStation;
+  toStation: BikeStation;
+  distanceMeters: number;
+  durationSeconds: number;
+  geometry?: { lat: number; lon: number }[];
+  isExactBikeRoute?: boolean;
+}
+
+export type ItineraryLeg = WalkLeg | BusLeg | BikeLeg;
 
 export type FareIntegrationKind =
   | 'direct'
@@ -58,6 +69,7 @@ export interface FareIntegrationInfo {
   kind: FareIntegrationKind;
   fareCount: number;
   isSingleFare: boolean;
+  hasBikeRental?: boolean;
   badgeLabel: string;
   badgeTone: 'success' | 'info' | 'warning';
   note: string | null;
@@ -80,6 +92,7 @@ export interface PlannedItinerary {
   fareInfo: FareIntegrationInfo;
   scoreSeconds: number;
   highlights: RouteHighlightTag[];
+  isMultimodalBike?: boolean;
   isNextShiftFallback?: boolean;
   scheduleNotice?: string | null;
 }

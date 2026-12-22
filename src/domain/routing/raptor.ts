@@ -102,11 +102,26 @@ interface RawEvaluatedLeg {
   stopsById: ReadonlyMap<string, Stop>;
 }
 
+interface ChainEvalCaches {
+  serviceKey: string;
+  depCache: Map<string, Promise<RoutingDepartureCandidate | null>>;
+  tripPairCache: Map<
+    string,
+    Promise<{
+      alightSeconds: number;
+      alightStopSequence: number;
+      stopTimes: StopTime[];
+      stopsById: Map<string, Stop>;
+    } | null>
+  >;
+}
+
 async function evaluateChainTimetable(
   chain: TopologyCandidateChain,
   serviceIds: readonly string[],
   startTimeSeconds: number,
-  dataSource: RoutingDataSource
+  dataSource: RoutingDataSource,
+  caches?: ChainEvalCaches
 ): Promise<{
   chain: TopologyCandidateChain;
   evaluatedLegs: RawEvaluatedLeg[];
@@ -116,6 +131,9 @@ async function evaluateChainTimetable(
   if (!dataSource.getNextDepartureForRouteStop || !dataSource.getTripStopTimesForPair) {
     return null;
   }
+
+  const getNextDep = dataSource.getNextDepartureForRouteStop.bind(dataSource);
+  const getTripPair = dataSource.getTripStopTimesForPair.bind(dataSource);
 
   const evaluatedLegs: RawEvaluatedLeg[] = [];
   let cursorTime = startTimeSeconds + chain.originAccess.walkSeconds;
@@ -130,23 +148,61 @@ async function evaluateChainTimetable(
       cursorTime += minWait;
     }
 
-    const dep = await dataSource.getNextDepartureForRouteStop({
-      routeId: tLeg.pattern.routeId,
-      directionId: tLeg.pattern.directionId,
-      stopId: tLeg.boardStop.stopId,
-      serviceIds,
-      minDepartureSeconds: cursorTime,
-      maxDepartureSeconds: cursorTime + DEPARTURE_LOOKAHEAD_SECONDS,
-    });
+    let dep: RoutingDepartureCandidate | null;
+    if (caches) {
+      const depKey = `${tLeg.pattern.routeId}|${tLeg.pattern.directionId}|${tLeg.boardStop.stopId}|${Math.floor(cursorTime / 60)}|${caches.serviceKey}`;
+      let pendingDep = caches.depCache.get(depKey);
+      if (!pendingDep) {
+        pendingDep = getNextDep({
+          routeId: tLeg.pattern.routeId,
+          directionId: tLeg.pattern.directionId,
+          stopId: tLeg.boardStop.stopId,
+          serviceIds,
+          minDepartureSeconds: cursorTime,
+          maxDepartureSeconds: cursorTime + DEPARTURE_LOOKAHEAD_SECONDS,
+        });
+        caches.depCache.set(depKey, pendingDep);
+      }
+      dep = await pendingDep;
+    } else {
+      dep = await getNextDep({
+        routeId: tLeg.pattern.routeId,
+        directionId: tLeg.pattern.directionId,
+        stopId: tLeg.boardStop.stopId,
+        serviceIds,
+        minDepartureSeconds: cursorTime,
+        maxDepartureSeconds: cursorTime + DEPARTURE_LOOKAHEAD_SECONDS,
+      });
+    }
     if (!dep) {
       return null;
     }
 
-    const tripPair = await dataSource.getTripStopTimesForPair({
-      tripId: dep.tripId,
-      boardStopSequence: dep.boardStopSequence,
-      alightStopId: tLeg.alightStop.stopId,
-    });
+    let tripPair: {
+      alightSeconds: number;
+      alightStopSequence: number;
+      stopTimes: StopTime[];
+      stopsById: Map<string, Stop>;
+    } | null;
+    if (caches) {
+      const pairKey = `${dep.tripId}|${dep.boardStopSequence}|${tLeg.alightStop.stopId}`;
+      let pendingPair = caches.tripPairCache.get(pairKey);
+      if (!pendingPair) {
+        pendingPair = getTripPair({
+          tripId: dep.tripId,
+          boardStopSequence: dep.boardStopSequence,
+          alightStopId: tLeg.alightStop.stopId,
+        });
+        caches.tripPairCache.set(pairKey, pendingPair);
+      }
+      tripPair = await pendingPair;
+    } else {
+      tripPair = await getTripPair({
+        tripId: dep.tripId,
+        boardStopSequence: dep.boardStopSequence,
+        alightStopId: tLeg.alightStop.stopId,
+      });
+    }
     if (!tripPair) {
       return null;
     }
@@ -394,7 +450,7 @@ async function planWithPatternNetwork(
           destAccessStops: destShort,
           maxWalkMeters: 1000,
           maxTransfers,
-          maxChains: 10,
+          maxChains: 8,
         })
       );
     }
@@ -405,8 +461,8 @@ async function planWithPatternNetwork(
       maxWalkMeters: null,
       nearRadiusMeters: 1000,
       wideRadiusMeters: 3500,
-      maxNearStops: 28,
-      maxWideHubs: 12,
+      maxNearStops: 24,
+      maxWideHubs: 10,
     });
     const destWide = findBalancedSpatialAccessStops(
       network,
@@ -416,8 +472,8 @@ async function planWithPatternNetwork(
         maxWalkMeters: null,
         nearRadiusMeters: 1000,
         wideRadiusMeters: 3500,
-        maxNearStops: 28,
-        maxWideHubs: 12,
+        maxNearStops: 24,
+        maxWideHubs: 10,
       }
     );
     if (originWide.length > 0 && destWide.length > 0) {
@@ -428,7 +484,7 @@ async function planWithPatternNetwork(
           destAccessStops: destWide,
           maxWalkMeters: null,
           maxTransfers,
-          maxChains: 24,
+          maxChains: 20,
         })
       );
     }
@@ -468,7 +524,7 @@ async function planWithPatternNetwork(
       }
     }
 
-    return [...Array.from(dedupedBySig.values()), ...extras].slice(0, 26);
+    return [...Array.from(dedupedBySig.values()), ...extras].slice(0, 22);
   };
 
   const evaluateAndRankChains = async (
@@ -478,9 +534,16 @@ async function planWithPatternNetwork(
       return [];
     }
 
+    const nowCaches: ChainEvalCaches = {
+      serviceKey: Array.from(serviceIds).sort().join('|'),
+      depCache: new Map(),
+      tripPairCache: new Map(),
+    };
     const evaluatedNow = (
       await Promise.all(
-        chains.map((chain) => evaluateChainTimetable(chain, serviceIds, nowSeconds, dataSource))
+        chains.map((chain) =>
+          evaluateChainTimetable(chain, serviceIds, nowSeconds, dataSource, nowCaches)
+        )
       )
     ).filter((item): item is NonNullable<typeof item> => item !== null);
 
@@ -499,6 +562,11 @@ async function planWithPatternNetwork(
 
     // Fallback para próximo turno caso esteja fora do horário de operação (ex.: madrugada)
     if (nextShiftServiceIds.length > 0) {
+      const nextShiftCaches: ChainEvalCaches = {
+        serviceKey: Array.from(nextShiftServiceIds).sort().join('|'),
+        depCache: new Map(),
+        tripPairCache: new Map(),
+      };
       const evaluatedNextShift = (
         await Promise.all(
           chains
@@ -508,7 +576,8 @@ async function planWithPatternNetwork(
                 chain,
                 nextShiftServiceIds,
                 NEXT_SHIFT_START_SECONDS,
-                dataSource
+                dataSource,
+                nextShiftCaches
               )
             )
         )
