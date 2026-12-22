@@ -52,8 +52,26 @@ export interface ThemePalette {
     info: string;
     infoSoft: string;
   };
+  routeCasing: string;
   routeLegs: readonly [string, string, string];
   walkLine: string;
+  busMarker: {
+    puckBg: string;
+    puckBorder: string;
+    halo: string;
+    badgeBg: string;
+    badgeText: string;
+    cone: string;
+  };
+  micromobility: {
+    bike: string;
+    bikeEmpty: string;
+    bikeSoft: string;
+    ciclovia: string;
+    ciclofaixa: string;
+    scooter: string;
+    bikeRoute: string;
+  };
 }
 
 export const lightTheme: ThemePalette = {
@@ -110,8 +128,26 @@ export const lightTheme: ThemePalette = {
     info: '#1D4ED8',
     infoSoft: '#DBEAFE',
   },
-  routeLegs: ['#0057D9', '#EA580C', '#059669'],
-  walkLine: '#475569',
+  routeCasing: '#FFFFFF',
+  routeLegs: ['#0057D9', '#4F46E5', '#0284C7'],
+  walkLine: '#0F172A',
+  busMarker: {
+    puckBg: '#0057D9',
+    puckBorder: '#FFFFFF',
+    halo: '#0057D9',
+    badgeBg: '#0F172A',
+    badgeText: '#FFFFFF',
+    cone: '#0057D9',
+  },
+  micromobility: {
+    bike: '#059669',
+    bikeEmpty: '#64748B',
+    bikeSoft: '#D1FAE5',
+    ciclovia: '#10B981',
+    ciclofaixa: '#14B8A6',
+    scooter: '#7C3AED',
+    bikeRoute: '#059669',
+  },
 };
 
 export const darkTheme: ThemePalette = {
@@ -168,8 +204,26 @@ export const darkTheme: ThemePalette = {
     info: '#60A5FA',
     infoSoft: '#1E3A8A',
   },
-  routeLegs: ['#3B82F6', '#F97316', '#10B981'],
-  walkLine: '#CBD5E1',
+  routeCasing: '#0F172A',
+  routeLegs: ['#3B82F6', '#818CF8', '#38BDF8'],
+  walkLine: '#F8FAFC',
+  busMarker: {
+    puckBg: '#2563EB',
+    puckBorder: '#F8FAFC',
+    halo: '#3B82F6',
+    badgeBg: '#F8FAFC',
+    badgeText: '#0F172A',
+    cone: '#60A5FA',
+  },
+  micromobility: {
+    bike: '#10B981',
+    bikeEmpty: '#475569',
+    bikeSoft: '#064E3B',
+    ciclovia: '#34D399',
+    ciclofaixa: '#2DD4BF',
+    scooter: '#A78BFA',
+    bikeRoute: '#10B981',
+  },
 };
 
 export const typography = {
@@ -201,19 +255,26 @@ export const radii = {
 } as const;
 
 export const elevation = {
+  card: {
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 2,
+  },
   floating: {
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.16,
-    shadowRadius: 6,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 5,
   },
   hud: {
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: -2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 10,
+    elevation: 7,
   },
 } as const;
 

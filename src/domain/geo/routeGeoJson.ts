@@ -1,5 +1,5 @@
 import type { RoutePreviewState, ShapePoint, Stop } from '@/domain/models/transit';
-import type { BusLeg, PlannedItinerary, WalkLeg } from '@/domain/routing/types';
+import type { BikeLeg, BusLeg, PlannedItinerary, WalkLeg } from '@/domain/routing/types';
 
 export function computeBoundsFromPoints(
   points: readonly { lat: number; lon: number }[]
@@ -116,6 +116,40 @@ export function buildItineraryWalkGeoJson(
   };
 }
 
+export function buildItineraryBikeGeoJson(
+  itinerary: PlannedItinerary | null
+): GeoJSON.FeatureCollection<GeoJSON.LineString> | null {
+  if (!itinerary) return null;
+  const bikeLegs = itinerary.legs.filter(
+    (leg): leg is BikeLeg =>
+      leg.kind === 'bike' &&
+      (leg.fromStation.lat !== leg.toStation.lat || leg.fromStation.lon !== leg.toStation.lon)
+  );
+  if (bikeLegs.length === 0) return null;
+
+  return {
+    type: 'FeatureCollection',
+    features: bikeLegs.map((leg, idx) => ({
+      type: 'Feature',
+      id: `bike-${idx}`,
+      geometry: {
+        type: 'LineString',
+        coordinates:
+          leg.geometry && leg.geometry.length >= 2
+            ? leg.geometry.map((pt) => [pt.lon, pt.lat])
+            : [
+                [leg.fromStation.lon, leg.fromStation.lat],
+                [leg.toStation.lon, leg.toStation.lat],
+              ],
+      },
+      properties: {
+        fromName: leg.fromStation.name,
+        toName: leg.toStation.name,
+      },
+    })),
+  };
+}
+
 export function buildItineraryBusGeoJson(
   itinerary: PlannedItinerary | null,
   legColors: readonly [string, string, string]
@@ -145,7 +179,8 @@ export function buildItineraryBusGeoJson(
 }
 
 export function buildItineraryPointsGeoJson(
-  itinerary: PlannedItinerary | null
+  itinerary: PlannedItinerary | null,
+  legColors?: readonly [string, string, string]
 ): GeoJSON.FeatureCollection<GeoJSON.Point> | null {
   if (!itinerary) return null;
   const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
@@ -156,25 +191,32 @@ export function buildItineraryPointsGeoJson(
   const originCoord =
     firstLeg?.kind === 'walk'
       ? { lat: firstLeg.fromLat, lon: firstLeg.fromLon, label: firstLeg.fromLabel }
-      : firstLeg?.kind === 'bus'
+      : firstLeg?.kind === 'bike'
         ? {
-            lat: firstLeg.boardStop.stopLat,
-            lon: firstLeg.boardStop.stopLon,
-            label: firstLeg.boardStop.stopName,
+            lat: firstLeg.fromStation.lat,
+            lon: firstLeg.fromStation.lon,
+            label: firstLeg.fromStation.name,
           }
-        : null;
+        : firstLeg?.kind === 'bus'
+          ? {
+              lat: firstLeg.boardStop.stopLat,
+              lon: firstLeg.boardStop.stopLon,
+              label: firstLeg.boardStop.stopName,
+            }
+          : null;
 
   if (originCoord) {
     features.push({
       type: 'Feature',
       id: 'itinerary-origin',
       geometry: { type: 'Point', coordinates: [originCoord.lon, originCoord.lat] },
-      properties: { role: 'origin', label: originCoord.label },
+      properties: { role: 'origin', label: originCoord.label, isTi: false, isEndpoint: true },
     });
   }
 
   const busLegs = itinerary.legs.filter((l): l is BusLeg => l.kind === 'bus');
   busLegs.forEach((leg, idx) => {
+    const legColor = legColors ? (legColors[idx % legColors.length] ?? legColors[0]) : undefined;
     features.push({
       type: 'Feature',
       id: `board-${idx}`,
@@ -183,27 +225,61 @@ export function buildItineraryPointsGeoJson(
         role: idx === 0 ? 'board' : 'transfer',
         label: idx === 0 ? `Embarque ${leg.routeShortName}` : `Troca → ${leg.routeShortName}`,
         isTi: leg.boardStop.stopCategory === 'ti' || leg.boardStop.stopCategory === 'brt',
+        isEndpoint: false,
+        accentColor: legColor ?? '',
       },
     });
   });
 
+  // Se o último trecho não for ônibus (ex.: caminhada final ou bike), marca também o desembarque
+  const lastBusLeg = busLegs[busLegs.length - 1];
+  if (lastBusLeg && lastLeg && lastLeg.kind !== 'bus') {
+    const lastIdx = Math.max(0, busLegs.length - 1);
+    const lastColor = legColors
+      ? (legColors[lastIdx % legColors.length] ?? legColors[0])
+      : undefined;
+    features.push({
+      type: 'Feature',
+      id: `alight-${lastIdx}`,
+      geometry: {
+        type: 'Point',
+        coordinates: [lastBusLeg.alightStop.stopLon, lastBusLeg.alightStop.stopLat],
+      },
+      properties: {
+        role: 'alight',
+        label: `Descer em ${lastBusLeg.alightStop.stopName}`,
+        isTi:
+          lastBusLeg.alightStop.stopCategory === 'ti' ||
+          lastBusLeg.alightStop.stopCategory === 'brt',
+        isEndpoint: false,
+        accentColor: lastColor ?? '',
+      },
+    });
+  }
+
   const destCoord =
     lastLeg?.kind === 'walk'
       ? { lat: lastLeg.toLat, lon: lastLeg.toLon, label: lastLeg.toLabel }
-      : lastLeg?.kind === 'bus'
+      : lastLeg?.kind === 'bike'
         ? {
-            lat: lastLeg.alightStop.stopLat,
-            lon: lastLeg.alightStop.stopLon,
-            label: lastLeg.alightStop.stopName,
+            lat: lastLeg.toStation.lat,
+            lon: lastLeg.toStation.lon,
+            label: lastLeg.toStation.name,
           }
-        : null;
+        : lastLeg?.kind === 'bus'
+          ? {
+              lat: lastLeg.alightStop.stopLat,
+              lon: lastLeg.alightStop.stopLon,
+              label: lastLeg.alightStop.stopName,
+            }
+          : null;
 
   if (destCoord) {
     features.push({
       type: 'Feature',
       id: 'itinerary-destination',
       geometry: { type: 'Point', coordinates: [destCoord.lon, destCoord.lat] },
-      properties: { role: 'destination', label: destCoord.label },
+      properties: { role: 'destination', label: destCoord.label, isTi: false, isEndpoint: true },
     });
   }
 
@@ -223,6 +299,17 @@ export function computeItineraryBounds(
         }
       } else {
         pts.push({ lat: leg.fromLat, lon: leg.fromLon }, { lat: leg.toLat, lon: leg.toLon });
+      }
+    } else if (leg.kind === 'bike') {
+      if (leg.geometry && leg.geometry.length >= 2) {
+        for (const p of leg.geometry) {
+          pts.push(p);
+        }
+      } else {
+        pts.push(
+          { lat: leg.fromStation.lat, lon: leg.fromStation.lon },
+          { lat: leg.toStation.lat, lon: leg.toStation.lon }
+        );
       }
     } else {
       for (const p of leg.geometry) {

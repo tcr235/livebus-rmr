@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Navigation, Star } from 'lucide-react-native';
 
 import type { Arrival } from '@/domain/models/transit';
-import { radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
 interface ArrivalCardProps {
@@ -43,6 +43,7 @@ export function ArrivalCard({
           borderColor: theme.surface.border,
           padding: spacing.md,
           gap: spacing.sm,
+          ...elevation.card,
         },
         topRow: {
           flexDirection: 'row',

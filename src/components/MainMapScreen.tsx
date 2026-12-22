@@ -9,28 +9,50 @@ import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
 import type { GeocodingProvider } from '@/data/geocoding/types';
+import {
+  type BikePeProvider,
+  CityBikesBikePeProvider,
+} from '@/data/micromobility/bikePeProvider';
+import {
+  GbfsScooterProvider,
+  type ScooterProvider,
+} from '@/data/micromobility/scooterProvider';
+import {
+  type BikeRouteProvider,
+  OsrmBikeRouteProvider,
+} from '@/data/routing/bikeRouteProvider';
 import { SqliteRoutingDataSource } from '@/data/routing/sqliteRoutingDataSource';
 import {
   OsrmFootWalkingRouteProvider,
   type WalkingRouteProvider,
 } from '@/data/routing/walkingRouteProvider';
 import { CachedTrafficProvider } from '@/data/traffic/cachedTrafficProvider';
+import {
+  defaultLiveTrackingBridge,
+  type LiveTrackingBridge,
+} from '@/data/tracking/liveTrackingBridge';
 import { computeBoundsFromPoints } from '@/domain/geo/routeGeoJson';
+import type { BikeStation } from '@/domain/models/micromobility';
 import type { Arrival, BoundingBox, Route, ScheduleEntry, SearchResult, Stop } from '@/domain/models/transit';
-import type { RouteEndpoint } from '@/domain/routing/types';
+import type { BusLeg, PlannedItinerary, RouteEndpoint } from '@/domain/routing/types';
+import { computeApproachProgress } from '@/domain/tracking/computeApproachProgress';
 import { EstimatedTrackingProvider } from '@/domain/tracking/estimatedProvider';
 import { GtfsRtTrackingProvider } from '@/domain/tracking/gtfsRtProvider';
 import type { BusTrackingProvider } from '@/domain/tracking/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
+import { useMicromobilityStore } from '@/store/micromobilityStore';
 import { useRoutePlannerStore } from '@/store/routePlannerStore';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
+import { BikeStationSheet } from './BikeStationSheet';
 import { FavoritesPanel } from './FavoritesPanel';
 import { FocusHud } from './FocusHud';
+import { LiveTrackingPipView } from './LiveTrackingPipView';
 import { MapCanvas } from './MapCanvas';
+import { MapLayersPanel } from './MapLayersPanel';
 import { QuickActions } from './QuickActions';
 import { RouteDirectionBanner } from './RouteDirectionBanner';
 import { RoutePlannerOverlay } from './RoutePlannerOverlay';
@@ -43,6 +65,10 @@ export interface MainMapScreenProps {
   trackingProvider?: BusTrackingProvider;
   geocodingProvider?: GeocodingProvider;
   walkingRouteProvider?: WalkingRouteProvider;
+  bikeRouteProvider?: BikeRouteProvider;
+  bikePeProvider?: BikePeProvider;
+  scooterProvider?: ScooterProvider;
+  liveTrackingBridge?: LiveTrackingBridge;
   nowProvider?: () => Date;
 }
 
@@ -58,6 +84,10 @@ export function MainMapScreen({
   trackingProvider: injectedProvider,
   geocodingProvider: injectedGeocodingProvider,
   walkingRouteProvider: injectedWalkingRouteProvider,
+  bikeRouteProvider: injectedBikeRouteProvider,
+  bikePeProvider: injectedBikePeProvider,
+  scooterProvider: injectedScooterProvider,
+  liveTrackingBridge: injectedLiveTrackingBridge,
   nowProvider = DEFAULT_NOW_PROVIDER,
 }: MainMapScreenProps) {
   const theme = useTheme();
@@ -85,11 +115,34 @@ export function MainMapScreen({
     [injectedWalkingRouteProvider]
   );
 
+  const bikeRouteProvider = useMemo<BikeRouteProvider>(
+    () => injectedBikeRouteProvider ?? new OsrmBikeRouteProvider(),
+    [injectedBikeRouteProvider]
+  );
+
+  const bikePeProvider = useMemo<BikePeProvider>(
+    () => injectedBikePeProvider ?? new CityBikesBikePeProvider({ preferenceStore: favoritesRepo }),
+    [favoritesRepo, injectedBikePeProvider]
+  );
+
+  const scooterProvider = useMemo<ScooterProvider>(
+    () => injectedScooterProvider ?? new GbfsScooterProvider(),
+    [injectedScooterProvider]
+  );
+
+  const liveTrackingBridge = useMemo<LiveTrackingBridge>(
+    () => injectedLiveTrackingBridge ?? defaultLiveTrackingBridge,
+    [injectedLiveTrackingBridge]
+  );
+
   const searchBarRef = useRef<SearchBarHandle>(null);
+  const requestedNotifPermRef = useRef(false);
+  const activeNotifRef = useRef(false);
 
   const {
     stops,
     viewportZoom,
+    loadedViewport,
     selectedStop,
     preselectedRouteId,
     preselectedDirectionId,
@@ -129,10 +182,32 @@ export function MainMapScreen({
     activeSelection,
     trackedBuses,
     activeShape,
+    initialEtaSeconds,
+    initialDistanceMeters,
+    keepWidgetOnExit,
+    isInPipMode,
     startTracking,
     refreshTracking,
+    toggleKeepWidgetOnExit,
+    setIsInPipMode,
     stopTracking,
   } = useFocusTrackingStore();
+
+  const {
+    layers,
+    isLayersPanelOpen,
+    bikeStations,
+    selectedBikeStation,
+    scooters,
+    isScooterConfigured,
+    loadPreferences: loadLayerPreferences,
+    toggleLayer,
+    setLayersPanelOpen,
+    setScooterConfigured,
+    refreshBikeStations,
+    refreshScooters,
+    selectBikeStation,
+  } = useMicromobilityStore();
 
   const {
     isOpen: isPlannerOpen,
@@ -140,6 +215,7 @@ export function MainMapScreen({
     selectedItinerary,
     openPlanner,
     closePlanner,
+    setDestination,
     cancelPickingOnMap,
     selectItinerary,
   } = useRoutePlannerStore();
@@ -176,12 +252,25 @@ export function MainMapScreen({
   const showFullSchedule =
     sheetFilters.key === stopSelectionKey ? sheetFilters.showFullSchedule : false;
 
-  // Carrega paradas do SQLite e favoritos locais na montagem
+  // Carrega paradas do SQLite, favoritos e camadas de micromobilidade na montagem
   useEffect(() => {
     let active = true;
     const bootstrap = async () => {
       try {
-        await Promise.all([loadStops(transitRepo), loadFavorites(favoritesRepo)]);
+        setScooterConfigured(scooterProvider.isConfigured());
+        await Promise.all([
+          loadStops(transitRepo),
+          loadFavorites(favoritesRepo),
+          loadLayerPreferences(favoritesRepo),
+        ]);
+        if (!active) return;
+        const currentLayers = useMicromobilityStore.getState().layers;
+        if (currentLayers.bikeStations) {
+          void refreshBikeStations(bikePeProvider);
+        }
+        if (currentLayers.scooters && scooterProvider.isConfigured()) {
+          void refreshScooters(scooterProvider);
+        }
       } catch (err) {
         if (!active) return;
         const msg = err instanceof Error ? err.message : 'Erro ao abrir banco de trânsito';
@@ -192,7 +281,18 @@ export function MainMapScreen({
     return () => {
       active = false;
     };
-  }, [favoritesRepo, loadFavorites, loadStops, transitRepo]);
+  }, [
+    bikePeProvider,
+    favoritesRepo,
+    loadFavorites,
+    loadLayerPreferences,
+    loadStops,
+    refreshBikeStations,
+    refreshScooters,
+    scooterProvider,
+    setScooterConfigured,
+    transitRepo,
+  ]);
 
   // Solicita localização apenas em uso (nunca em segundo plano)
   useEffect(() => {
@@ -293,6 +393,82 @@ export function MainMapScreen({
     return () => clearInterval(interval);
   }, [activeSelection, nowProvider, refreshTracking, trackingProvider]);
 
+  // Assina eventos nativos de PiP e ação "Encerrar" na notificação do Live Tracking
+  useEffect(() => {
+    const unsubPip = liveTrackingBridge.subscribePipModeChange((inPip) => {
+      setIsInPipMode(inPip);
+    });
+    const unsubStop = liveTrackingBridge.subscribeStopAction(() => {
+      stopTracking();
+    });
+    return () => {
+      unsubPip();
+      unsubStop();
+    };
+  }, [liveTrackingBridge, setIsInPipMode, stopTracking]);
+
+  // Atualiza Foreground Service (notificação ao vivo) e entrada automática em PiP
+  useEffect(() => {
+    if (!activeSelection) {
+      if (activeNotifRef.current) {
+        activeNotifRef.current = false;
+        void liveTrackingBridge.setPipAutoEnter(false);
+        void liveTrackingBridge.stop();
+      }
+      return;
+    }
+
+    const primaryBus = trackedBuses[0] ?? null;
+    const progress = computeApproachProgress({
+      routeShortName: activeSelection.routeShortName,
+      stopName: activeSelection.stop.stopName,
+      etaSeconds: primaryBus?.etaSeconds ?? 0,
+      distanceMeters: primaryBus?.distanceToTargetMeters ?? 0,
+      initialEtaSeconds,
+      initialDistanceMeters,
+      source: primaryBus?.source ?? 'estimated_schedule',
+      trafficLabel: primaryBus?.trafficLabel,
+    });
+
+    const payload = {
+      routeShortName: activeSelection.routeShortName,
+      stopName: activeSelection.stop.stopName,
+      etaLabel: primaryBus ? progress.etaLabel : 'Aguardando',
+      distanceLabel: primaryBus ? progress.distanceLabel : '--',
+      statusText: progress.statusText,
+      sourceLabel: primaryBus?.sourceLabel ?? 'Estimado · Tabela',
+      progressPercent: progress.progressPercent,
+    };
+
+    void liveTrackingBridge.setPipAutoEnter(keepWidgetOnExit);
+
+    if (!activeNotifRef.current) {
+      activeNotifRef.current = true;
+      if (keepWidgetOnExit) {
+        const startWidget = async () => {
+          if (!requestedNotifPermRef.current) {
+            requestedNotifPermRef.current = true;
+            await liveTrackingBridge.requestNotificationPermission();
+          }
+          await liveTrackingBridge.start(payload);
+        };
+        void startWidget();
+      }
+    } else if (keepWidgetOnExit) {
+      void liveTrackingBridge.update(payload);
+    } else {
+      activeNotifRef.current = false;
+      void liveTrackingBridge.stop();
+    }
+  }, [
+    activeSelection,
+    initialDistanceMeters,
+    initialEtaSeconds,
+    keepWidgetOnExit,
+    liveTrackingBridge,
+    trackedBuses,
+  ]);
+
   const defaultPlannerOrigin = useMemo<RouteEndpoint>(
     () =>
       userLocation
@@ -316,19 +492,71 @@ export function MainMapScreen({
     triggerLightHaptic();
     clearRoutePreview();
     clearSelectedStop();
+    selectBikeStation(null);
+    setLayersPanelOpen(false);
     stopTracking();
     setSearchOpen(false);
     setFavoritesOpen(false);
     openPlanner(defaultPlannerOrigin);
+    if (bikeStations.length === 0) {
+      void refreshBikeStations(bikePeProvider);
+    }
   }, [
+    bikePeProvider,
+    bikeStations.length,
     clearRoutePreview,
     clearSelectedStop,
     defaultPlannerOrigin,
     openPlanner,
+    refreshBikeStations,
+    selectBikeStation,
     setFavoritesOpen,
+    setLayersPanelOpen,
     setSearchOpen,
     stopTracking,
   ]);
+
+  const handleSelectBikeStation = useCallback(
+    (station: BikeStation) => {
+      if (pickingField !== null) {
+        return;
+      }
+      Keyboard.dismiss();
+      triggerLightHaptic();
+      clearSelectedStop();
+      setLayersPanelOpen(false);
+      selectBikeStation(station);
+    },
+    [clearSelectedStop, pickingField, selectBikeStation, setLayersPanelOpen]
+  );
+
+  const handlePlanRouteToBikeStation = useCallback(
+    (station: BikeStation) => {
+      triggerLightHaptic();
+      selectBikeStation(null);
+      setLayersPanelOpen(false);
+      openPlanner(defaultPlannerOrigin);
+      setDestination({
+        label: station.name,
+        subtitle: station.address,
+        lat: station.lat,
+        lon: station.lon,
+      });
+      if (bikeStations.length === 0) {
+        void refreshBikeStations(bikePeProvider);
+      }
+    },
+    [
+      bikePeProvider,
+      bikeStations.length,
+      defaultPlannerOrigin,
+      openPlanner,
+      refreshBikeStations,
+      selectBikeStation,
+      setDestination,
+      setLayersPanelOpen,
+    ]
+  );
 
   const handleSelectStop = useCallback(
     (stop: Stop) => {
@@ -337,12 +565,14 @@ export function MainMapScreen({
       }
       Keyboard.dismiss();
       triggerLightHaptic();
+      selectBikeStation(null);
+      setLayersPanelOpen(false);
       if (isPlannerOpen) {
         closePlanner();
       }
       selectStop(stop);
     },
-    [closePlanner, isPlannerOpen, pickingField, selectStop]
+    [closePlanner, isPlannerOpen, pickingField, selectBikeStation, selectStop, setLayersPanelOpen]
   );
 
   const handleSearchChange = useCallback(
@@ -394,6 +624,14 @@ export function MainMapScreen({
         clearSelectedStop();
         return true;
       }
+      if (isLayersPanelOpen) {
+        setLayersPanelOpen(false);
+        return true;
+      }
+      if (selectedBikeStation !== null) {
+        selectBikeStation(null);
+        return true;
+      }
       if (isFavoritesOpen) {
         setFavoritesOpen(false);
         return true;
@@ -413,14 +651,18 @@ export function MainMapScreen({
     closePlanner,
     handleCloseSearch,
     isFavoritesOpen,
+    isLayersPanelOpen,
     isPlannerOpen,
     isSearchOpen,
     pickingField,
     routePreview,
+    selectBikeStation,
     selectItinerary,
+    selectedBikeStation,
     selectedItinerary,
     selectedStop,
     setFavoritesOpen,
+    setLayersPanelOpen,
     stopTracking,
   ]);
 
@@ -558,6 +800,47 @@ export function MainMapScreen({
     stopTracking();
   }, [stopTracking]);
 
+  const handleTrackItineraryBus = useCallback(
+    async (itinerary: PlannedItinerary) => {
+      const busLeg = itinerary.legs.find((l): l is BusLeg => l.kind === 'bus');
+      if (!busLeg) return;
+      triggerLightHaptic();
+      closePlanner();
+      selectStop(busLeg.boardStop, busLeg.routeId, busLeg.directionId);
+      await startTracking(
+        {
+          stop: busLeg.boardStop,
+          routeId: busLeg.routeId,
+          routeShortName: busLeg.routeShortName,
+          routeLongName: busLeg.routeLongName,
+          tripHeadsign: busLeg.tripHeadsign,
+          shapeId: busLeg.shapeId,
+          directionId: busLeg.directionId,
+          preferredTripId: busLeg.tripId,
+        },
+        trackingProvider,
+        transitRepo,
+        nowProvider()
+      );
+    },
+    [closePlanner, nowProvider, selectStop, startTracking, trackingProvider, transitRepo]
+  );
+
+  const handleToggleLayer = useCallback(
+    (key: keyof typeof layers) => {
+      triggerLightHaptic();
+      const willEnable = !layers[key];
+      void toggleLayer(key, favoritesRepo);
+      if (key === 'bikeStations' && willEnable) {
+        void refreshBikeStations(bikePeProvider);
+      }
+      if (key === 'scooters' && willEnable) {
+        void refreshScooters(scooterProvider);
+      }
+    },
+    [bikePeProvider, favoritesRepo, layers, refreshBikeStations, refreshScooters, scooterProvider, toggleLayer]
+  );
+
   const handleToggleFavStop = useCallback(
     (stopId: string) => {
       triggerLightHaptic();
@@ -640,20 +923,39 @@ export function MainMapScreen({
     );
   }
 
+  if (isInPipMode && activeSelection) {
+    return (
+      <LiveTrackingPipView
+        selection={activeSelection}
+        trackedBuses={trackedBuses}
+        initialEtaSeconds={initialEtaSeconds}
+        initialDistanceMeters={initialDistanceMeters}
+      />
+    );
+  }
+
   return (
     <View style={styles.root} testID="main-map-screen">
       <MapCanvas
         stops={stops}
         viewportZoom={viewportZoom}
+        viewportBbox={loadedViewport?.loadedBbox ?? null}
         cameraTarget={cameraTarget}
         activeSelection={activeSelection}
         activeShape={activeShape}
         trackedBuses={trackedBuses}
         routePreview={routePreview}
         selectedItinerary={selectedItinerary}
+        bikeStations={bikeStations}
+        scooters={scooters}
+        showBaseStops={layers.stops}
+        showBikeStations={layers.bikeStations}
+        showCyclingNetwork={layers.cyclingNetwork}
+        showScooters={layers.scooters}
         showZoomHint={!selectedStop && !isPlannerOpen}
         bottomHintOffset={Math.max(insets.bottom, spacing.md) + 24}
         onSelectStop={handleSelectStop}
+        onSelectBikeStation={handleSelectBikeStation}
         onSelectRoutePreviewStop={handleSelectRoutePreviewStop}
         onViewportChange={handleViewportChange}
         onMapDragStart={() => setIsMapDragging(true)}
@@ -685,6 +987,8 @@ export function MainMapScreen({
         dataSource={routingDataSource}
         geocodingProvider={geocodingProvider}
         walkingRouteProvider={walkingRouteProvider}
+        bikeRouteProvider={bikeRouteProvider}
+        bikeStations={bikeStations}
         defaultOrigin={defaultPlannerOrigin}
         mapCenter={mapCenter}
         isMapDragging={isMapDragging}
@@ -692,6 +996,7 @@ export function MainMapScreen({
         onFocusBounds={focusBounds}
         onFocusCamera={focusCamera}
         onRequestCurrentLocation={handleRequestCurrentLocationEndpoint}
+        onTrackItineraryBus={(itinerary) => void handleTrackItineraryBus(itinerary)}
       />
 
       {!activeSelection && !isPlannerOpen ? (
@@ -714,17 +1019,43 @@ export function MainMapScreen({
         onClose={() => setFavoritesOpen(false)}
       />
 
-      {!selectedStop && !activeSelection && !isPlannerOpen ? (
+      {!selectedStop && !selectedBikeStation && !activeSelection && !isPlannerOpen ? (
         <QuickActions
           bottomOffset={quickActionsBottomOffset}
           hasFavorites={favoriteStopIds.length > 0 || favoriteRouteIds.length > 0}
+          hasExtraLayersActive={
+            layers.bikeStations || layers.cyclingNetwork || layers.scooters
+          }
           onCenterGps={() => void handleCenterGps()}
           onOpenFavorites={() => {
             triggerLightHaptic();
+            setLayersPanelOpen(false);
             setFavoritesOpen(!isFavoritesOpen);
+          }}
+          onOpenLayers={() => {
+            triggerLightHaptic();
+            setFavoritesOpen(false);
+            setLayersPanelOpen(!isLayersPanelOpen);
           }}
         />
       ) : null}
+
+      <MapLayersPanel
+        visible={isLayersPanelOpen && !isPlannerOpen}
+        bottomOffset={Math.max(insets.bottom, spacing.md) + 20}
+        layers={layers}
+        isScooterConfigured={isScooterConfigured}
+        onToggleLayer={handleToggleLayer}
+        onClose={() => setLayersPanelOpen(false)}
+      />
+
+      <BikeStationSheet
+        station={selectedBikeStation}
+        userLocation={userLocation}
+        bottomInset={insets.bottom}
+        onPlanRouteToStation={handlePlanRouteToBikeStation}
+        onClose={() => selectBikeStation(null)}
+      />
 
       <StopBottomSheet
         stop={selectedStop}
@@ -774,7 +1105,14 @@ export function MainMapScreen({
       <FocusHud
         selection={activeSelection}
         trackedBuses={trackedBuses}
+        initialEtaSeconds={initialEtaSeconds}
+        initialDistanceMeters={initialDistanceMeters}
+        keepWidgetOnExit={keepWidgetOnExit}
         bottomInset={insets.bottom}
+        onToggleKeepWidgetOnExit={() => {
+          triggerLightHaptic();
+          toggleKeepWidgetOnExit();
+        }}
         onExit={handleExitFocus}
       />
 

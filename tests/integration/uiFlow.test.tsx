@@ -13,10 +13,17 @@ import { NodeSqliteExecutor } from '@/data/db/nodeSqliteAdapter';
 import { RMR_BBOX } from '@/data/db/schema';
 import { TransitRepository } from '@/data/db/transitRepository';
 import { HybridGeocodingProvider } from '@/data/geocoding/hybridGeocodingProvider';
+import type { BikePeProvider } from '@/data/micromobility/bikePeProvider';
+import type { ScooterProvider } from '@/data/micromobility/scooterProvider';
+import { OsrmBikeRouteProvider } from '@/data/routing/bikeRouteProvider';
 import { OsrmFootWalkingRouteProvider } from '@/data/routing/walkingRouteProvider';
+import type { LiveTrackingBridge } from '@/data/tracking/liveTrackingBridge';
+import { RouteResultsSheet } from '@/components/RouteResultsSheet';
+import type { PlannedItinerary } from '@/domain/routing/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
+import { useMicromobilityStore } from '@/store/micromobilityStore';
 import { useRoutePlannerStore } from '@/store/routePlannerStore';
 
 import { ingestGtfsZipToSqlite } from '../../scripts/gtfs-ingest-lib';
@@ -35,6 +42,10 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
   let favoritesRepo: FavoritesRepository;
   let offlineGeocoder: HybridGeocodingProvider;
   let offlineWalkProvider: OsrmFootWalkingRouteProvider;
+  let offlineBikeRouteProvider: OsrmBikeRouteProvider;
+  let mockBikePeProvider: BikePeProvider;
+  let disabledScooterProvider: ScooterProvider;
+  let noopLiveBridge: LiveTrackingBridge;
 
   // Segunda-feira 10:15 America/Recife === 13:15Z (horário com várias viagens ativas em curso)
   const fixedNow = () => new Date('2026-12-07T13:15:00.000Z');
@@ -66,6 +77,43 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
         throw new Error('offline');
       }) as unknown as typeof fetch,
     });
+    offlineBikeRouteProvider = new OsrmBikeRouteProvider({
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    mockBikePeProvider = {
+      getStations: async () => ({
+        isOfflineCache: false,
+        lastUpdated: 1_700_000_000_000,
+        stations: [
+          {
+            id: 'BK_TEST_1',
+            name: 'Estação Praça do Derby',
+            lat: -8.0545,
+            lon: -34.8989,
+            freeBikes: 5,
+            emptySlots: 7,
+            address: 'Praça do Derby, Recife',
+            lastUpdated: 1_700_000_000_000,
+            isRealtime: true,
+          },
+        ],
+      }),
+    };
+    disabledScooterProvider = {
+      isConfigured: () => false,
+      getScooters: async () => [],
+    };
+    noopLiveBridge = {
+      requestNotificationPermission: async () => true,
+      start: async () => undefined,
+      update: async () => undefined,
+      stop: async () => undefined,
+      setPipAutoEnter: async () => undefined,
+      subscribePipModeChange: () => () => undefined,
+      subscribeStopAction: () => () => undefined,
+    };
     await favoritesRepo.initUserSchema();
   });
 
@@ -74,7 +122,10 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     useFavoritesStore.getState().reset();
     useFocusTrackingStore.getState().stopTracking();
     useRoutePlannerStore.getState().reset();
-    await userExecutor.execAsync('DELETE FROM user_favorite_stops; DELETE FROM user_favorite_routes;');
+    useMicromobilityStore.getState().reset();
+    await userExecutor.execAsync(
+      'DELETE FROM user_favorite_stops; DELETE FROM user_favorite_routes; DELETE FROM user_preferences;'
+    );
   });
 
   afterAll(async () => {
@@ -89,6 +140,8 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
         <MainMapScreen
           transitRepo={transitRepo}
           favoritesRepo={favoritesRepo}
+          liveTrackingBridge={noopLiveBridge}
+          scooterProvider={disabledScooterProvider}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -150,12 +203,18 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     expect(screen.getByTestId('focus-hud-source-badge')).toHaveTextContent(/Estimado/);
     expect(screen.getByTestId('bottom-sheet-container').props.accessibilityState.expanded).toBe(false);
     expect(screen.getByTestId('focus-route-source')).toBeTruthy();
+    expect(screen.getByTestId('focus-route-casing')).toBeTruthy();
+    expect(screen.getByTestId('focus-route-arrows')).toBeTruthy();
     expect(screen.getByTestId('focus-buses-source')).toBeTruthy();
+    expect(screen.getByTestId('focus-hud-progress')).toBeTruthy();
 
     const focusState = useFocusTrackingStore.getState();
     expect(focusState.activeSelection?.routeShortName).toBe('2920');
     expect(focusState.trackedBuses.length).toBeGreaterThanOrEqual(1);
     expect(focusState.trackedBuses.length).toBeLessThanOrEqual(2);
+    expect(
+      screen.getByTestId(`focus-bus-marker-${focusState.trackedBuses[0]!.tripId}`)
+    ).toBeTruthy();
 
     // 5. Sai do Modo Foco e confirma limpeza completa do mapa e store
     await fireEvent.press(screen.getByTestId('focus-exit-button'));
@@ -177,6 +236,8 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
         <MainMapScreen
           transitRepo={transitRepo}
           favoritesRepo={favoritesRepo}
+          liveTrackingBridge={noopLiveBridge}
+          scooterProvider={disabledScooterProvider}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -275,6 +336,8 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
         <MainMapScreen
           transitRepo={transitRepo}
           favoritesRepo={favoritesRepo}
+          liveTrackingBridge={noopLiveBridge}
+          scooterProvider={disabledScooterProvider}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -329,6 +392,10 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
           favoritesRepo={favoritesRepo}
           geocodingProvider={offlineGeocoder}
           walkingRouteProvider={offlineWalkProvider}
+          bikeRouteProvider={offlineBikeRouteProvider}
+          bikePeProvider={mockBikePeProvider}
+          scooterProvider={disabledScooterProvider}
+          liveTrackingBridge={noopLiveBridge}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -378,6 +445,8 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     await waitFor(() => {
       expect(screen.getByTestId('itinerary-detail-view')).toBeTruthy();
       expect(screen.getByTestId('itinerary-bus-source')).toBeTruthy();
+      expect(screen.getByTestId('itinerary-bus-casing')).toBeTruthy();
+      expect(screen.getByTestId('itinerary-bus-arrows')).toBeTruthy();
       expect(screen.getByTestId('itinerary-points-source')).toBeTruthy();
     });
 
@@ -463,6 +532,10 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
           favoritesRepo={favoritesRepo}
           geocodingProvider={customGeocoder}
           walkingRouteProvider={offlineWalkProvider}
+          bikeRouteProvider={offlineBikeRouteProvider}
+          bikePeProvider={mockBikePeProvider}
+          scooterProvider={disabledScooterProvider}
+          liveTrackingBridge={noopLiveBridge}
           nowProvider={fixedNow}
         />
       </SafeAreaProvider>
@@ -604,6 +677,10 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
             favoritesRepo={favoritesRepo}
             geocodingProvider={poiGeocoder}
             walkingRouteProvider={offlineWalkProvider}
+            bikeRouteProvider={offlineBikeRouteProvider}
+            bikePeProvider={mockBikePeProvider}
+            scooterProvider={disabledScooterProvider}
+            liveTrackingBridge={noopLiveBridge}
             nowProvider={fixedNow}
           />
         </SafeAreaProvider>
@@ -668,5 +745,228 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       backSpy.mockRestore();
       kbSpy.mockRestore();
     }
+  });
+
+  it('controla camadas de micromobilidade, abre estação Bike PE, renderiza Bônus Ônibus+Bike e aciona Live Tracking Widget/PiP', async () => {
+    let pipCb: ((inPip: boolean) => void) | null = null;
+    const startMock = jest.fn(async () => undefined);
+    const updateMock = jest.fn(async () => undefined);
+    const stopMock = jest.fn(async () => undefined);
+    const setPipAutoMock = jest.fn(async () => undefined);
+
+    const spyLiveBridge: LiveTrackingBridge = {
+      requestNotificationPermission: async () => true,
+      start: startMock,
+      update: updateMock,
+      stop: stopMock,
+      setPipAutoEnter: setPipAutoMock,
+      subscribePipModeChange: (cb) => {
+        pipCb = cb;
+        return () => {
+          pipCb = null;
+        };
+      },
+      subscribeStopAction: () => () => undefined,
+    };
+
+    const screen = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <MainMapScreen
+          transitRepo={transitRepo}
+          favoritesRepo={favoritesRepo}
+          geocodingProvider={offlineGeocoder}
+          walkingRouteProvider={offlineWalkProvider}
+          bikeRouteProvider={offlineBikeRouteProvider}
+          bikePeProvider={mockBikePeProvider}
+          scooterProvider={disabledScooterProvider}
+          liveTrackingBridge={spyLiveBridge}
+          nowProvider={fixedNow}
+        />
+      </SafeAreaProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+    });
+
+    // 1. Abre painel de camadas -> liga Bike PE e Ciclovias, verifica Patinetes desabilitado
+    await fireEvent.press(screen.getByTestId('map-layers-button'));
+    expect(await screen.findByTestId('map-layers-panel')).toBeTruthy();
+    expect(screen.getByTestId('layer-toggle-scooters')).toHaveTextContent(/Sem API pública ativa/i);
+
+    await fireEvent.press(screen.getByTestId('layer-toggle-bikeStations'));
+    await fireEvent.press(screen.getByTestId('layer-toggle-cyclingNetwork'));
+    await fireEvent.press(screen.getByTestId('map-layers-close-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cycling-network-source')).toBeTruthy();
+      expect(screen.getByTestId('bike-stations-source')).toBeTruthy();
+    });
+
+    // Zoom inicial 12.0 (< 13.0): estações Bike PE permanecem ocultas até ampliar
+    expect(screen.getByTestId('bike-stations-source').props.data.features).toHaveLength(0);
+
+    // Amplia para zoom 14.2 centrado no Derby -> estação Bike PE do viewport aparece
+    await fireEvent(screen.getByTestId('maplibre-map'), 'regionDidChange', {
+      nativeEvent: {
+        center: [-34.8989, -8.0545],
+        zoom: 14.2,
+        bounds: [-34.905, -8.06, -34.892, -8.048],
+      },
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('bike-stations-source').props.data.features).toHaveLength(1);
+      },
+      { timeout: 2000 }
+    );
+
+    // Toca em estação Bike PE no mapa -> abre BikeStationSheet e traça rota
+    await fireEvent.press(screen.getByTestId('bike-stations-source'), {
+      nativeEvent: {
+        features: [
+          {
+            type: 'Feature',
+            properties: { stationId: 'BK_TEST_1' },
+            geometry: { type: 'Point', coordinates: [-34.8989, -8.0545] },
+          },
+        ],
+      },
+    });
+    expect(await screen.findByTestId('bike-station-sheet')).toBeTruthy();
+    expect(screen.getByTestId('bike-station-title')).toHaveTextContent('Estação Praça do Derby');
+    expect(screen.getByTestId('bike-station-free-bikes')).toHaveTextContent('5');
+    await fireEvent.press(screen.getByTestId('bike-station-route-button'));
+    expect(await screen.findByTestId('route-planner-panel')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('planner-close-button'));
+
+    // 2. Modo Foco aciona Live Tracking Widget (start + setPipAutoEnter + LiveTrackingPipView + stop)
+    await fireEvent.changeText(screen.getByTestId('search-input'), 'TI Rio Doce');
+    await fireEvent.press(await screen.findByTestId('search-result-0'));
+    await fireEvent.press(await screen.findByTestId('track-bus-button-2920'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('focus-hud')).toBeTruthy();
+      expect(startMock).toHaveBeenCalledTimes(1);
+      expect(setPipAutoMock).toHaveBeenLastCalledWith(true);
+      // Malha cicloviária perde ênfase (0.25) quando o Modo Foco está ativo
+      expect(screen.getByTestId('cycling-ciclovia-line').props.paint['line-opacity']).toBe(0.25);
+    });
+
+    // Entra em Picture-in-Picture -> renderiza LiveTrackingPipView compacto
+    await act(async () => {
+      pipCb?.(true);
+    });
+    expect(await screen.findByTestId('live-tracking-pip-view')).toBeTruthy();
+    expect(screen.getByTestId('pip-line-badge')).toHaveTextContent('2920');
+    expect(screen.queryByTestId('map-canvas')).toBeNull();
+
+    // Sai do PiP e sai do Modo Foco -> encerra ForegroundService
+    await act(async () => {
+      pipCb?.(false);
+    });
+    await fireEvent.press(await screen.findByTestId('focus-exit-button'));
+    await waitFor(() => {
+      expect(stopMock).toHaveBeenCalled();
+      expect(setPipAutoMock).toHaveBeenLastCalledWith(false);
+    });
+  });
+
+  it('exibe seção Bônus · Ônibus + Bike e promove opção multimodal vencedora na RouteResultsSheet', async () => {
+    const sampleStop = {
+      stopId: 'S1',
+      stopCode: null,
+      stopName: 'TI Derby',
+      stopLat: -8.05,
+      stopLon: -34.89,
+      locationType: 1,
+      parentStation: null,
+      stopCategory: 'ti' as const,
+    };
+    const busOption: PlannedItinerary = {
+      id: 'bus-only-1',
+      legs: [
+        {
+          kind: 'bus',
+          routeId: 'R1',
+          routeShortName: '101',
+          routeLongName: 'Circular',
+          tripId: 'T1',
+          directionId: 0,
+          directionTag: 'Ida',
+          tripHeadsign: 'Centro',
+          shapeId: null,
+          boardStop: sampleStop,
+          alightStop: sampleStop,
+          boardSeconds: 36000,
+          alightSeconds: 37800,
+          boardTime: '10:00',
+          alightTime: '10:30',
+          durationSeconds: 1800,
+          stopCount: 5,
+          geometry: [],
+        },
+      ],
+      totalDurationSeconds: 1800,
+      totalWalkMeters: 400,
+      totalWalkSeconds: 320,
+      busCount: 1,
+      transfersCount: 0,
+      departureSeconds: 36000,
+      arrivalSeconds: 37800,
+      departureTime: '10:00',
+      arrivalTime: '10:30',
+      fareInfo: {
+        kind: 'direct',
+        fareCount: 1,
+        isSingleFare: true,
+        badgeLabel: '1 passagem · Direto',
+        badgeTone: 'success',
+        note: null,
+      },
+      scoreSeconds: 1800,
+      highlights: [],
+    };
+    const bikeBonusOption: PlannedItinerary = {
+      ...busOption,
+      id: 'bike-bonus-2',
+      totalDurationSeconds: 2100,
+      totalWalkMeters: 450,
+      scoreSeconds: 2100,
+      isMultimodalBike: true,
+      fareInfo: {
+        kind: 'direct',
+        fareCount: 1,
+        isSingleFare: true,
+        hasBikeRental: true,
+        badgeLabel: '1 passagem + Bike PE',
+        badgeTone: 'info',
+        note: null,
+      },
+    };
+
+    const sheet = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RouteResultsSheet
+          visible
+          isPlanning={false}
+          hasSearched
+          maxWalkKm={null}
+          itineraries={[busOption, bikeBonusOption]}
+          selectedItinerary={null}
+          error={null}
+          onSelectItinerary={jest.fn()}
+          onBackToList={jest.fn()}
+          onIncreaseWalkLimit={jest.fn()}
+          onCloseRoute={jest.fn()}
+        />
+      </SafeAreaProvider>
+    );
+
+    expect(sheet.getByTestId('category-filter-multimodal_bike')).toBeTruthy();
+    expect(sheet.getByTestId('highlighted-routes-section')).toBeTruthy();
+    expect(sheet.getByTestId('bonus-bike-routes-section')).toBeTruthy();
+    expect(sheet.getByTestId('category-badge-multimodal_bike')).toBeTruthy();
   });
 });

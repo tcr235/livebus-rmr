@@ -26,6 +26,9 @@ appId: com.busaormr.app
 - tapOn:
     id: "track-bus-button-.*"
     index: 0
+- tapOn:
+    text: "Allow|Permitir|Consenti|Non consentire|Don't allow"
+    optional: true
 - extendedWaitUntil:
     visible:
       id: "focus-hud"

@@ -81,5 +81,14 @@ export const Layer = ({ id, ...rest }: { id?: string } & ViewProps) => (
 export const CircleLayer = Layer;
 export const SymbolLayer = Layer;
 export const LineLayer = Layer;
+export const Marker = ({
+  id,
+  children,
+  ...rest
+}: { id?: string; lngLat?: [number, number]; anchor?: string; children?: React.ReactNode } & ViewProps) => (
+  <View testID={id ?? 'maplibre-marker'} {...rest}>
+    {children}
+  </View>
+);
 export const UserLocation = () => <View testID="maplibre-user-location" />;
 export const NativeUserLocation = UserLocation;
