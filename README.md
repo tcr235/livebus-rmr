@@ -68,12 +68,16 @@ command -v maestro && adb devices
 pnpm test:e2e
 ```
 
-## Build do APK Android (Sideload / Uso Pessoal)
-Como `@maplibre/maplibre-react-native` possui código nativo, o app não roda no Expo Go; use Development Build ou APK compilado.
+## Build Android (APK Sideload e AAB de Produção)
+Como `@maplibre/maplibre-react-native` possui código nativo, o app não roda no Expo Go; use Development Build, APK compilado ou AAB de produção.
 
-### Opção 1: EAS Build (Perfil `preview` -> `.apk`)
+### Opção 1: EAS Build (Perfil `preview` -> `.apk` | Perfil `production` -> `.aab`)
 ```bash
+# APK instalável fora da Play Store (sideload / uso pessoal)
 npx eas build --platform android --profile preview
+
+# App Bundle (.aab) para Google Play (faixa internal/draft em submit.production)
+npx eas build --platform android --profile production
 ```
 
 ### Opção 2: Gradle Local (`expo prebuild`)
@@ -81,4 +85,14 @@ npx eas build --platform android --profile preview
 npx expo prebuild --platform android
 cd android && ./gradlew assembleRelease
 # APK gerado em: android/app/build/outputs/apk/release/app-release.apk
+
+# Ou App Bundle (.aab) local:
+cd android && ./gradlew bundleRelease
+# AAB gerado em: android/app/build/outputs/bundle/release/app-release.aab
 ```
+
+### Hardening Android (`plugins/withAndroidHardening.ts`)
+- `allowBackup: false` e `usesCleartextTraffic: false` no manifest principal (builds `debug`/`development` preservam cleartext e `SYSTEM_ALERT_WINDOW` via `src/debug/AndroidManifest.xml`).
+- `blockedPermissions` explícito em `app.config.ts` (`ACCESS_BACKGROUND_LOCATION`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `RECORD_AUDIO`, `CAMERA`).
+- R8 (`minifyEnabled`), `shrinkResources` protegido contra `minifyEnabled=false`, `debugSymbolLevel = 'SYMBOL_TABLE'` para crash reports no Play Console e regras ProGuard gerenciadas para Live Tracking, MapLibre e Expo SQLite.
+- `EX_DEV_CLIENT_NETWORK_INSPECTOR` desabilitado automaticamente em builds `production`.

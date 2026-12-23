@@ -12,6 +12,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   android: {
     package: 'com.livebusrmr.app',
     versionCode: 1,
+    allowBackup: false,
     adaptiveIcon: {
       backgroundColor: '#0057D9',
     },
@@ -21,6 +22,13 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       'POST_NOTIFICATIONS',
       'FOREGROUND_SERVICE',
       'FOREGROUND_SERVICE_DATA_SYNC',
+    ],
+    blockedPermissions: [
+      'android.permission.ACCESS_BACKGROUND_LOCATION',
+      'android.permission.READ_EXTERNAL_STORAGE',
+      'android.permission.WRITE_EXTERNAL_STORAGE',
+      'android.permission.RECORD_AUDIO',
+      'android.permission.CAMERA',
     ],
   },
   plugins: [
@@ -35,6 +43,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
     '@maplibre/maplibre-react-native',
     './plugins/withLiveBusTracking',
+    './plugins/withAndroidHardening',
   ],
   extra: {
     dbVersion: '2.0.0',

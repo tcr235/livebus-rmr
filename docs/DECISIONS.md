@@ -122,6 +122,14 @@ Este documento registra decisões arquiteturais e trade-offs tomados de forma pr
 - **Prioridade no `BackHandler` Android:** enquanto o onboarding está aberto, o botão Voltar nativo tem prioridade máxima na pilha de sobreposições: no passo 2 retorna ao passo 1; no passo 1 conclui/dispensa a introdução persistindo a conclusão.
 - **Compatibilidade com E2E Maestro:** os fluxos `01..05` ganharam `tapOn` opcional em `onboarding-skip-button` após `clearState: true`, e o novo fluxo `06-first-use-onboarding.yaml` valida o percurso completo dos 2 passos até a tela do mapa.
 
+## 14. Perfil `production` (`.aab`) e Hardening de Build Android (T04)
+- **Separação clara entre `preview` (`.apk`) e `production` (`.aab`) em `eas.json`:** o perfil `preview` mantém `distribution: "internal"` e `android.buildType: "apk"` para sideload sem adicionar `gradleCommand`, `autoIncrement` ou `channel` (`expo-updates` não é utilizado). O perfil `production` usa `distribution: "store"`, `autoIncrement: true`, `android.buildType: "app-bundle"` e variáveis de ambiente de hardening (`ANDROID_ENABLE_MINIFY`, `ANDROID_ENABLE_SHRINK_RESOURCES`, `EXPO_NO_TELEMETRY`), com `submit.production.android` em `track: "internal"` e `releaseStatus: "draft"`.
+- **Config Plugin `plugins/withAndroidHardening.ts`:** centraliza o endurecimento reproduzível pós-`expo prebuild --clean` sem dependências externas:
+  - **Manifest principal:** força `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, garante `xmlns:tools` e remove `SYSTEM_ALERT_WINDOW` apenas do `src/main/AndroidManifest.xml` (sem `tools:node="remove"` em `blockedPermissions`), preservando cleartext e overlay em builds `debug`/`development` via `android/app/src/debug/AndroidManifest.xml`.
+  - **Permissões bloqueadas (`app.config.ts`):** bloqueia explicitamente `ACCESS_BACKGROUND_LOCATION`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `RECORD_AUDIO` e `CAMERA`.
+  - **Compatibilidade com `scripts/auto/build-and-publish.sh`:** o script local executa Gradle com `-Pandroid.enableMinifyInReleaseBuilds=false` por padrão; por isso `hardenGradleProperties` impõe o invariante `shrinkResources = enableMinify && rawShrink` e `hardenAppBuildGradle` envolve `shrinkResources` em `(enableMinifyInReleaseBuilds && enableShrinkResources.toBoolean())`, evitando falhas do AGP.
+  - **Símbolos nativos e ProGuard gerenciado:** injeta `ndk { debugSymbolLevel = 'SYMBOL_TABLE' }` no bloco `release` para relatórios de crash de `.aab` e mantém um bloco delimitado em `proguard-rules.pro` com keep rules para `com.livebusrmr.app.livetracking.**`, `org.maplibre.**`, `expo.modules.sqlite.**`, `-dontwarn android.app.Notification$ProgressStyle` e remoção apenas de `Log.v`/`Log.d` (preservando `Log.w`/`Log.e`).
+
 
 
 
