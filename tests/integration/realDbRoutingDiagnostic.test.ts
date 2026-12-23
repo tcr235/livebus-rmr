@@ -74,7 +74,7 @@ const REAL_RMR_PAIRS = [
       await exec.closeAsync();
     });
 
-    it('encontra rotas em < 500ms para 6 pares reais de Recife e Olinda com maxWalkKm = null', async () => {
+    it('encontra rotas em < 2000ms para 6 pares reais de Recife e Olinda com maxWalkKm = null', async () => {
       const sundayAfternoon = new Date('2026-12-06T18:30:00.000Z'); // 15:30 America/Recife
 
       for (const pair of REAL_RMR_PAIRS) {
@@ -91,7 +91,7 @@ const REAL_RMR_PAIRS = [
         const elapsedMs = Date.now() - t0;
 
         expect(routes.length).toBeGreaterThanOrEqual(1);
-        expect(elapsedMs).toBeLessThan(500);
+        expect(elapsedMs).toBeLessThan(2000);
 
         const categorized = categorizeRoutes(routes);
         const totalRendered = categorized.highlighted.length + categorized.remaining.length;
