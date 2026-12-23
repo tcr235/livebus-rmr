@@ -10,7 +10,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   userInterfaceStyle: 'automatic',
   platforms: ['android'],
   android: {
-    package: 'com.busaormr.app',
+    package: 'com.livebusrmr.app',
     versionCode: 1,
     adaptiveIcon: {
       backgroundColor: '#0057D9',

@@ -7,7 +7,7 @@ description: Use ao configurar app.config.ts, eas.json, plugins nativos Android 
 
 ## Pontos Críticos
 1. `@maplibre/maplibre-react-native` usa código nativo e **não funciona no Expo Go**. O projeto deve usar Expo Development Build (`expo-dev-client`) ou `npx expo prebuild --platform android`.
-2. Configurar `android.package` como `com.busaormr.app` em `app.config.ts` e `eas.json` com perfil `preview`:
+2. Configurar `android.package` como `com.livebusrmr.app` em `app.config.ts` e `eas.json` com perfil `preview`:
    - `"distribution": "internal"`
    - `"android": { "buildType": "apk" }`
 3. Permissões Android mínimas em `app.config.ts`:

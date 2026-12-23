@@ -3,7 +3,7 @@
 ## Visão do Projeto
 Aplicativo Android (distribuição direta via APK para uso pessoal e de um grupo restrito de colegas) para visualização de paradas, Terminais Integrados (TIs), estações BRT, quadros de horários filtráveis e rastreamento estimado sob demanda de ônibus na Região Metropolitana do Recife (recorte inicial: Recife e Olinda).
 
-- **Android Package / Application ID:** `com.busaormr.app`
+- **Android Package / Application ID:** `com.livebusrmr.app`
 
 ## Stack Obrigatória
 - **Framework:** React Native + Expo (SDK estável mais recente) com TypeScript em modo `strict`.

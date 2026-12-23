@@ -1,4 +1,4 @@
-# Busão RMR (`com.busaormr.app`)
+# Busão RMR (`com.livebusrmr.app`)
 
 Aplicativo Android (distribuição direta via APK) para visualização de paradas, Terminais Integrados (TIs), estações BRT, quadros de horários filtráveis e rastreamento estimado sob demanda de ônibus em **Recife e Olinda (PE)**.
 
@@ -62,7 +62,7 @@ Os fluxos E2E estão em `.maestro/flows/`:
 4. `04-plan-route-and-filters.yaml`
 5. `05-pinpoint-and-categories.yaml`
 
-Para executar em um aparelho Android conectado via USB (ou emulador ativo) com build instalada (`com.busaormr.app`):
+Para executar em um aparelho Android conectado via USB (ou emulador ativo) com build instalada (`com.livebusrmr.app`):
 ```bash
 command -v maestro && adb devices
 pnpm test:e2e

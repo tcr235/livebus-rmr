@@ -62,7 +62,7 @@ const withLiveBusTracking: ConfigPlugin = (config) => {
     if (!contents.includes('LiveBusTrackingModule')) {
       contents = contents.replace(
         'import android.os.Build',
-        'import android.content.res.Configuration\nimport android.os.Build\nimport com.busaormr.app.livetracking.LiveBusTrackingModule'
+        'import android.content.res.Configuration\nimport android.os.Build\nimport com.livebusrmr.app.livetracking.LiveBusTrackingModule'
       );
       const lastBraceIdx = contents.lastIndexOf('}');
       if (lastBraceIdx !== -1) {
@@ -98,7 +98,7 @@ const withLiveBusTracking: ConfigPlugin = (config) => {
         'main',
         'java',
         'com',
-        'busaormr',
+        'livebusrmr',
         'app',
         'livetracking'
       );
@@ -119,7 +119,7 @@ const withLiveBusTracking: ConfigPlugin = (config) => {
     if (!contents.includes('LiveBusTrackingPackage')) {
       contents = contents.replace(
         'import com.facebook.react.PackageList',
-        'import com.busaormr.app.livetracking.LiveBusTrackingPackage\nimport com.facebook.react.PackageList'
+        'import com.livebusrmr.app.livetracking.LiveBusTrackingPackage\nimport com.facebook.react.PackageList'
       );
       contents = contents.replace(
         /PackageList\(this\)\.packages\.apply\s*\{/,

@@ -1,4 +1,4 @@
-package com.busaormr.app.livetracking
+package com.livebusrmr.app.livetracking
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.busaormr.app.MainActivity
+import com.livebusrmr.app.MainActivity
 
 class BusTrackingForegroundService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
@@ -154,7 +154,7 @@ class BusTrackingForegroundService : Service() {
   companion object {
     const val CHANNEL_ID = "bus_live_tracking"
     const val NOTIFICATION_ID = 2920
-    const val ACTION_STOP = "com.busaormr.app.STOP_LIVE_TRACKING"
+    const val ACTION_STOP = "com.livebusrmr.app.STOP_LIVE_TRACKING"
 
     const val EXTRA_ROUTE_SHORT_NAME = "routeShortName"
     const val EXTRA_STOP_NAME = "stopName"
