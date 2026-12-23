@@ -9,12 +9,16 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-# Garante Node v22+, pnpm e Android SDK no PATH
+# Garante Node v22+, pnpm, gh e Android SDK no PATH
 NVM_NODE22="$(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name 'v22*' 2>/dev/null | sort -V | tail -n 1 || true)"
 if [[ -n "$NVM_NODE22" && -x "$NVM_NODE22/bin/node" ]]; then
   export PATH="$NVM_NODE22/bin:$PATH"
 fi
-export PATH="$HOME/.local/share/pnpm:$HOME/.local/bin:${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools:$PATH"
+GH_EXTRA_DIR=""
+if [[ -n "${AUTO_GH_BIN:-}" && -x "$AUTO_GH_BIN" ]]; then
+  GH_EXTRA_DIR="$(dirname "$AUTO_GH_BIN"):"
+fi
+export PATH="${GH_EXTRA_DIR}$HOME/.local/share/pnpm:$HOME/.local/bin:${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 WORKDIR="${AUTO_WORKDIR:-$(pwd)}"
 cd "$WORKDIR"

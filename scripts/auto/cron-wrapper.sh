@@ -9,12 +9,16 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-# Prioriza Node v22+ (requisito de .nvmrc / better-sqlite3 / fetch nativo)
+# Prioriza Node v22+ (requisito de .nvmrc / better-sqlite3 / fetch nativo) e preserva gh no PATH
 NVM_NODE22="$(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name 'v22*' 2>/dev/null | sort -V | tail -n 1 || true)"
 if [[ -n "$NVM_NODE22" && -x "$NVM_NODE22/bin/node" ]]; then
   export PATH="$NVM_NODE22/bin:$PATH"
 fi
-export PATH="$HOME/.local/share/pnpm:$HOME/.local/bin:$PATH"
+GH_EXTRA_DIR=""
+if [[ -n "${AUTO_GH_BIN:-}" && -x "$AUTO_GH_BIN" ]]; then
+  GH_EXTRA_DIR="$(dirname "$AUTO_GH_BIN"):"
+fi
+export PATH="${GH_EXTRA_DIR}$HOME/.local/share/pnpm:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 WORKDIR="${AUTO_WORKDIR:-$HOME/livebus-auto}"
 NODE_BIN="${AUTO_NODE_BIN:-$(command -v node)}"
