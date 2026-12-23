@@ -144,6 +144,11 @@ Este documento registra decisões arquiteturais e trade-offs tomados de forma pr
 - **Política de retry conservadora:** faz backoff exponencial leve (`baseDelayMs = 200`, `maxDelayMs = 1500`, jitter até `20%`, até `2` retries) apenas para status transitórios (`408, 429, 502, 503, 504`). Falha rápido em erros `4xx` não transitórios, modo offline (`retryOnNetworkError: false`), timeout (`retryOnTimeout: false`) e cancelamento externo, evitando travar a UX offline ou gerar tempestades de requisições.
 - **Limites de cache LRU + TTL por provider:** `CachedTrafficProvider` (`64` entradas, `2 min`), `OsrmFootWalkingRouteProvider` e `OsrmBikeRouteProvider` (`128` entradas, `15 min`) e `HybridGeocodingProvider` (`100` entradas, `5 min` para busca remota e `reverseGeocode`, nunca cacheando fallback offline `map_pin`). `CityBikesBikePeProvider` e `GbfsScooterProvider` preservam cache stale como fallback offline.
 
+## 18. Reporte Discreto de Problemas em Parada/Horário (T08)
+- **Módulo puro `src/components/stopSheet/stopFeedback.ts`:** centraliza `buildStopFeedbackMailto` e `buildStopFeedbackUrl`, lendo `EXPO_PUBLIC_FEEDBACK_URL` e fazendo fallback para `mailto:` padrão (`feedback@livebusrmr.app`) quando a variável não estiver configurada, for inválida ou usar protocolo diferente de `http:`/`https:`/`mailto:` (bloqueando esquemas inseguros como `javascript:`).
+- **Codificação segura para Android:** no formato `mailto:`, `subject` e `body` usam `encodeURIComponent` (evitando `+` literais em clientes de e-mail Android) e incluem explicitamente `stop_id`, nome da parada e `dbVersion` (além de `stopCode` e linha filtrada quando presentes). Em URLs `http:`/`https:`, os parâmetros existentes são preservados e acrescentados `stop_id`, `stop_name`, `db_version` (e `stop_code`/`route` opcionais).
+- **Reuso de metadados e UI discreta:** `StopBottomSheet` reutiliza `resolveAppMetadata().dbVersion` (com override opcional via prop `dbVersion`) e renderiza o botão `stop-report-problem-button` no rodapé da lista rolável com área de toque mínima de `48dp`, ícone `Flag` de `lucide-react-native`, tokens de `src/theme/tokens.ts` e feedback tátil leve.
+
 
 
 

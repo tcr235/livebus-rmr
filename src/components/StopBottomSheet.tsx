@@ -1,16 +1,27 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import BottomSheet, { BottomSheetScrollView } from '@gorhom/bottom-sheet';
-import { CalendarClock, Star, X } from 'lucide-react-native';
+import { CalendarClock, Flag, Star, X } from 'lucide-react-native';
 
 import type { Arrival, Route, ScheduleEntry, Stop } from '@/domain/models/transit';
 import { radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
+import { resolveAppMetadata } from './about/aboutData';
 import { ArrivalCard } from './ArrivalCard';
 import { LineFilterChips } from './LineFilterChips';
+import { triggerLightHaptic } from './mainMap/haptics';
+import { buildStopFeedbackUrl } from './stopSheet/stopFeedback';
 
-interface StopBottomSheetProps {
+export interface StopBottomSheetProps {
   stop: Stop | null;
   routes: Route[];
   arrivals: Arrival[];
@@ -22,6 +33,9 @@ interface StopBottomSheetProps {
   selectedRouteId: string | null;
   onlyFavorites: boolean;
   showFullSchedule: boolean;
+  dbVersion?: string;
+  feedbackUrl?: string;
+  onOpenUrl?: (url: string) => void | Promise<void>;
   onSelectRoute: (routeId: string | null) => void;
   onToggleOnlyFavorites: () => void;
   onToggleFullSchedule: () => void;
@@ -43,6 +57,9 @@ export function StopBottomSheet({
   selectedRouteId,
   onlyFavorites,
   showFullSchedule,
+  dbVersion: dbVersionOverride,
+  feedbackUrl,
+  onOpenUrl,
   onSelectRoute,
   onToggleOnlyFavorites,
   onToggleFullSchedule,
@@ -59,6 +76,35 @@ export function StopBottomSheet({
   const setQuickFilterText = (text: string) =>
     setQuickFilterState({ stopId: stop?.stopId ?? '', text });
   const snapPoints = useMemo(() => ['20%', '52%', '88%'], []);
+
+  const resolvedMetadata = useMemo(() => resolveAppMetadata(), []);
+  const dbVersion = dbVersionOverride ?? resolvedMetadata.dbVersion;
+  const selectedRouteShortName = useMemo(
+    () =>
+      selectedRouteId
+        ? (routes.find((r) => r.routeId === selectedRouteId)?.routeShortName ?? null)
+        : null,
+    [routes, selectedRouteId]
+  );
+
+  const handleReportProblem = useCallback(() => {
+    if (!stop) {
+      return;
+    }
+    triggerLightHaptic();
+    const url = buildStopFeedbackUrl(
+      {
+        stopId: stop.stopId,
+        stopName: stop.stopName,
+        stopCode: stop.stopCode,
+        dbVersion,
+        routeShortName: selectedRouteShortName,
+      },
+      feedbackUrl !== undefined ? { feedbackUrl } : undefined
+    );
+    const result = onOpenUrl ? onOpenUrl(url) : Linking.openURL(url);
+    void Promise.resolve(result).catch(() => undefined);
+  }, [dbVersion, feedbackUrl, onOpenUrl, selectedRouteShortName, stop]);
 
   useEffect(() => {
     if (!stop) {
@@ -205,6 +251,31 @@ export function StopBottomSheet({
           fontWeight: '700',
           color: theme.surface.textPrimary,
           ...typography.tabularNums,
+        },
+        feedbackFooter: {
+          marginTop: spacing.xs,
+          paddingTop: spacing.sm,
+          borderTopWidth: 1,
+          borderTopColor: theme.surface.border,
+          alignItems: 'center',
+        },
+        feedbackButton: {
+          minHeight: touchTargetMin,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: spacing.xs,
+          paddingHorizontal: spacing.md,
+          borderRadius: radii.pill,
+        },
+        feedbackButtonPressed: {
+          opacity: 0.7,
+          backgroundColor: theme.surface.subtle,
+        },
+        feedbackButtonText: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '600',
+          color: theme.surface.textSecondary,
         },
       }),
     [showFullSchedule, theme]
@@ -392,6 +463,24 @@ export function StopBottomSheet({
             });
           })()
         )}
+
+        <View style={styles.feedbackFooter}>
+          <Pressable
+            testID="stop-report-problem-button"
+            accessibilityRole="button"
+            accessibilityLabel="Reportar problema na parada ou horário"
+            onPress={handleReportProblem}
+            style={({ pressed }) => [
+              styles.feedbackButton,
+              pressed && styles.feedbackButtonPressed,
+            ]}
+          >
+            <Flag size={14} color={theme.surface.textSecondary} />
+            <Text style={styles.feedbackButtonText}>
+              Reportar problema na parada/horário
+            </Text>
+          </Pressable>
+        </View>
       </BottomSheetScrollView>
     </BottomSheet>
   );
