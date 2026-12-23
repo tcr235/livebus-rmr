@@ -169,6 +169,12 @@ export function evaluateQuota(
   thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
 ): QuotaEvaluation;
 export function isQuotaErrorText(text: string): boolean;
+export function detectAgyQuotaError(run?: {
+  ok?: boolean;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+}): boolean;
 export function extractAllJsonObjects(rawOutput: string): Record<string, unknown>[];
 export function extractJsonObject(
   rawOutput: string,

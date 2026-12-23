@@ -8,6 +8,7 @@ import {
   chunkTelegramMessage,
   createEmptyReleaseGate,
   detectAgyCapabilities,
+  detectAgyQuotaError,
   discardProposal,
   escapeTelegramHtml,
   evaluateQuota,
@@ -726,6 +727,66 @@ Flags:
           { isPidAlive: () => false }
         )
       ).toEqual({ active: false, text: null });
+    });
+  });
+
+  describe('detectAgyQuotaError', () => {
+    it('não gera falso positivo quando execução bem-sucedida menciona HTTP 429 ou rate limit', () => {
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: 'Implementado backoff leve para HTTP 429 e rate limit com testes unitários.',
+          stderr: '',
+        })
+      ).toBe(false);
+
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 'SUCCESS', response: 'Added HTTP 429 retry test' }),
+          stderr: '',
+        })
+      ).toBe(false);
+    });
+
+    it('detecta erro real de cota em falha, stderr com stdout vazio ou envelope JSON de erro', () => {
+      expect(
+        detectAgyQuotaError({
+          ok: false,
+          exitCode: 1,
+          stdout: '',
+          stderr: 'ERROR: RESOURCE_EXHAUSTED (HTTP 429)',
+        })
+      ).toBe(true);
+
+      expect(
+        detectAgyQuotaError({
+          ok: false,
+          exitCode: 2,
+          stdout: 'Quota exceeded for current window',
+          stderr: '',
+        })
+      ).toBe(true);
+
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: '',
+          stderr: 'quota exceeded, please try later',
+        })
+      ).toBe(true);
+
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 'ERROR', error: 'RESOURCE_EXHAUSTED' }),
+          stderr: '',
+        })
+      ).toBe(true);
     });
   });
 });

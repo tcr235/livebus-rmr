@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   detectAgyCapabilities,
-  isQuotaErrorText,
+  detectAgyQuotaError,
   parseEnvContent,
 } from './auto-lib.js';
 
@@ -260,12 +260,12 @@ export function runAgyPrompt({
   const stdout = run.stdout ?? '';
   const stderr = run.stderr ?? (run.error ? run.error.message : '');
   const exitCode = run.status ?? (run.error ? 1 : 0);
-  const combined = `${stdout}\n${stderr}`;
+  const ok = exitCode === 0 && !run.error;
 
   return {
-    ok: exitCode === 0 && !run.error,
+    ok,
     missingBinary: Boolean(run.error && run.error.code === 'ENOENT'),
-    isQuotaError: isQuotaErrorText(combined),
+    isQuotaError: detectAgyQuotaError({ ok, exitCode, stdout, stderr }),
     exitCode,
     stdout,
     stderr,

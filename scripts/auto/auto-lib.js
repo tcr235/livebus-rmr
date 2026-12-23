@@ -650,6 +650,43 @@ function isQuotaErrorText(text) {
 }
 
 /**
+ * Determina se uma execução do `agy` falhou por esgotamento real de cota.
+ * Evita falsos positivos quando o processo termina com sucesso (exitCode 0) e o modelo
+ * apenas menciona "HTTP 429" ou "rate limit" no resumo de código/testes (ex.: T07).
+ * @param {{ ok?: boolean; exitCode?: number; stdout?: string; stderr?: string }} [run]
+ * @returns {boolean}
+ */
+function detectAgyQuotaError({ ok = false, exitCode = 1, stdout = '', stderr = '' } = {}) {
+  const out = String(stdout ?? '').trim();
+  const err = String(stderr ?? '').trim();
+
+  if (!ok || exitCode !== 0) {
+    return isQuotaErrorText(err) || isQuotaErrorText(out);
+  }
+
+  // Mesmo com exitCode 0, respeita envelope JSON explícito de erro do agy
+  if (out.startsWith('{') && out.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(out);
+      const status = String(parsed?.status ?? '').toUpperCase();
+      if (status === 'ERROR' || status === 'FAILED' || parsed?.is_error === true) {
+        return isQuotaErrorText(
+          [parsed?.error, parsed?.message, parsed?.response, err].filter(Boolean).join('\n')
+        );
+      }
+    } catch {
+      // não é JSON único válido — trata como texto normal
+    }
+  }
+
+  if (!out && err) {
+    return isQuotaErrorText(err);
+  }
+
+  return false;
+}
+
+/**
  * Percorre texto procurando todos os blocos `{ ... }` balanceados que sejam JSON válidos.
  * Diferente de parar no primeiro `{`, continua avançando quando um bloco `{...}` não é JSON.
  * @param {string} text
@@ -1572,6 +1609,7 @@ module.exports = {
   parseQuotaOutput,
   evaluateQuota,
   isQuotaErrorText,
+  detectAgyQuotaError,
   REVIEWER_JSON_SCHEMA,
   extractAllJsonObjects,
   extractJsonObject,
