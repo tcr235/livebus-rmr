@@ -1372,6 +1372,156 @@ function discardProposal(proposalsMd, proposalId) {
   };
 }
 
+/**
+ * Interpreta o argumento de /aprovar ou /descartar:
+ * - "todas" | "tudo" | "all" | "*" -> todas as pendentes
+ * - "P01" ou "P01 P02, P03" -> lista deduplicada de IDs
+ */
+function parseProposalTargetArg(rawArg) {
+  const trimmed = String(rawArg ?? '').trim();
+  if (!trimmed) {
+    return { mode: 'invalid', ids: [] };
+  }
+  if (/^(todas|tudo|all|\*)$/i.test(trimmed)) {
+    return { mode: 'all', ids: [] };
+  }
+  const tokens = trimmed.split(/[\s,;]+/).filter(Boolean);
+  if (tokens.length === 0 || !tokens.every((tok) => /^P\d+$/i.test(tok))) {
+    return { mode: 'invalid', ids: [] };
+  }
+  const seen = new Set();
+  const ids = [];
+  for (const tok of tokens) {
+    const upper = tok.toUpperCase();
+    if (!seen.has(upper)) {
+      seen.add(upper);
+      ids.push(upper);
+    }
+  }
+  return { mode: 'ids', ids };
+}
+
+/**
+ * Aprova uma, várias ou todas as propostas pendentes em uma única operação atômica.
+ */
+function approveProposalsBatch(proposalsMd, backlogMd, targetArg) {
+  const parsed = parseProposalTargetArg(targetArg);
+  if (parsed.mode === 'invalid') {
+    return {
+      ok: false,
+      approved: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      reason: 'Uso: /aprovar P01 | /aprovar P01 P02 | /aprovar todas',
+    };
+  }
+
+  const targetIds =
+    parsed.mode === 'all'
+      ? parseProposals(proposalsMd)
+          .filter((p) => p.status === 'pending')
+          .map((p) => p.id)
+      : parsed.ids;
+
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      approved: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      reason: 'Nenhuma proposta pendente para aprovar.',
+    };
+  }
+
+  let currentProposalsMd = String(proposalsMd ?? '');
+  let currentBacklogMd = String(backlogMd ?? '');
+  const approved = [];
+  const errors = [];
+
+  for (const id of targetIds) {
+    const res = approveProposal(currentProposalsMd, currentBacklogMd, id);
+    if (res.ok) {
+      currentProposalsMd = res.proposalsMd;
+      currentBacklogMd = res.backlogMd;
+      approved.push({ proposalId: id, taskId: res.taskId, proposalText: res.proposalText });
+    } else {
+      errors.push({ proposalId: id, reason: res.reason });
+    }
+  }
+
+  return {
+    ok: approved.length > 0,
+    approved,
+    errors,
+    proposalsMd: currentProposalsMd,
+    backlogMd: currentBacklogMd,
+    reason:
+      approved.length === 0
+        ? errors.map((e) => e.reason).join(' ') || 'Não foi possível aprovar as propostas.'
+        : undefined,
+  };
+}
+
+/**
+ * Descarta uma, várias ou todas as propostas pendentes em uma única operação atômica.
+ */
+function discardProposalsBatch(proposalsMd, targetArg) {
+  const parsed = parseProposalTargetArg(targetArg);
+  if (parsed.mode === 'invalid') {
+    return {
+      ok: false,
+      discarded: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      reason: 'Uso: /descartar P01 | /descartar P01 P02 | /descartar todas',
+    };
+  }
+
+  const targetIds =
+    parsed.mode === 'all'
+      ? parseProposals(proposalsMd)
+          .filter((p) => p.status === 'pending')
+          .map((p) => p.id)
+      : parsed.ids;
+
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      discarded: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      reason: 'Nenhuma proposta pendente para descartar.',
+    };
+  }
+
+  let currentProposalsMd = String(proposalsMd ?? '');
+  const discarded = [];
+  const errors = [];
+
+  for (const id of targetIds) {
+    const res = discardProposal(currentProposalsMd, id);
+    if (res.ok) {
+      currentProposalsMd = res.proposalsMd;
+      discarded.push(id);
+    } else {
+      errors.push({ proposalId: id, reason: res.reason });
+    }
+  }
+
+  return {
+    ok: discarded.length > 0,
+    discarded,
+    errors,
+    proposalsMd: currentProposalsMd,
+    reason:
+      discarded.length === 0
+        ? errors.map((e) => e.reason).join(' ') || 'Não foi possível descartar as propostas.'
+        : undefined,
+  };
+}
+
 function appendCapability(capabilitiesMd, capabilityLine, dateIso) {
   const entry = String(capabilityLine ?? '').trim();
   const base = String(capabilitiesMd ?? '');
@@ -1628,6 +1778,9 @@ module.exports = {
   appendProposals,
   approveProposal,
   discardProposal,
+  parseProposalTargetArg,
+  approveProposalsBatch,
+  discardProposalsBatch,
   appendCapability,
   parseTelegramCommand,
   createEmptyReleaseGate,

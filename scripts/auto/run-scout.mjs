@@ -145,7 +145,7 @@ async function runScout() {
     '',
     added.map((item) => `• **${item.id}**\n${item.body}`).join('\n\n'),
     '',
-    'Responda com /aprovar Pxx ou /descartar Pxx',
+    'Responda com /aprovar_todas, /aprovar P01 P02 ou /descartar P01',
   ];
   await sendTelegram(lines.join('\n'));
   console.log(`[scout] ${added.length} proposta(s) registrada(s) em PROPOSALS.md.`);

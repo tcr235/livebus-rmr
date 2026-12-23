@@ -3,6 +3,7 @@ import {
   appendCapability,
   appendProposals,
   approveProposal,
+  approveProposalsBatch,
   buildReleasePrBody,
   buildReleasePrTitle,
   chunkTelegramMessage,
@@ -10,6 +11,7 @@ import {
   detectAgyCapabilities,
   detectAgyQuotaError,
   discardProposal,
+  discardProposalsBatch,
   escapeTelegramHtml,
   evaluateQuota,
   extractGateFailureSummary,
@@ -23,6 +25,7 @@ import {
   normalizeCommitMessage,
   parseBacklogTasks,
   parseEnvContent,
+  parseProposalTargetArg,
   parseProposals,
   parseQuotaOutput,
   parseReviewerOutput,
@@ -787,6 +790,68 @@ Flags:
           stderr: '',
         })
       ).toBe(true);
+    });
+  });
+
+  describe('parseProposalTargetArg, approveProposalsBatch e discardProposalsBatch', () => {
+    const sampleProposals = [
+      '# Propostas',
+      '',
+      '- [x] **P01**: Já aprovada.',
+      '- [ ] **P02**: Alerta de desembarque.',
+      '- [-] **P03**: Já descartada.',
+      '- [ ] **P04**: Modo alto contraste.',
+      '- [ ] **P05**: Compartilhar ETA.',
+      '',
+    ].join('\n');
+
+    const sampleBacklog = ['# Backlog', '', '- [x] **T08**: Feedback.', ''].join('\n');
+
+    it('interpreta todas, listas deduplicadas e entradas inválidas', () => {
+      expect(parseProposalTargetArg('todas')).toEqual({ mode: 'all', ids: [] });
+      expect(parseProposalTargetArg('ALL')).toEqual({ mode: 'all', ids: [] });
+      expect(parseProposalTargetArg('*')).toEqual({ mode: 'all', ids: [] });
+      expect(parseProposalTargetArg('P01')).toEqual({ mode: 'ids', ids: ['P01'] });
+      expect(parseProposalTargetArg('p01, P02 P01')).toEqual({ mode: 'ids', ids: ['P01', 'P02'] });
+      expect(parseProposalTargetArg('')).toEqual({ mode: 'invalid', ids: [] });
+      expect(parseProposalTargetArg('invalido')).toEqual({ mode: 'invalid', ids: [] });
+    });
+
+    it('aprova todas as pendentes em ordem e ignora já processadas', () => {
+      const res = approveProposalsBatch(sampleProposals, sampleBacklog, 'todas');
+      expect(res.ok).toBe(true);
+      expect(res.approved.map((a) => `${a.proposalId}->${a.taskId}`)).toEqual([
+        'P02->T09',
+        'P04->T10',
+        'P05->T11',
+      ]);
+      expect(res.proposalsMd).toContain('- [x] **P02**:');
+      expect(res.proposalsMd).toContain('- [x] **P04**:');
+      expect(res.proposalsMd).toContain('- [x] **P05**:');
+      expect(res.proposalsMd).toContain('- [-] **P03**:');
+
+      const empty = approveProposalsBatch(res.proposalsMd, res.backlogMd, 'todas');
+      expect(empty.ok).toBe(false);
+      expect(empty.reason).toContain('Nenhuma proposta pendente');
+    });
+
+    it('aprova subconjunto específico e descarta em lote', () => {
+      const subset = approveProposalsBatch(sampleProposals, sampleBacklog, 'P02 P05');
+      expect(subset.ok).toBe(true);
+      expect(subset.approved.map((a) => a.proposalId)).toEqual(['P02', 'P05']);
+      expect(subset.proposalsMd).toContain('- [ ] **P04**:');
+
+      const discarded = discardProposalsBatch(sampleProposals, 'todas');
+      expect(discarded.ok).toBe(true);
+      expect(discarded.discarded).toEqual(['P02', 'P04', 'P05']);
+      expect(discarded.proposalsMd).toContain('- [-] **P02**:');
+      expect(discarded.proposalsMd).toContain('- [-] **P04**:');
+      expect(discarded.proposalsMd).toContain('- [-] **P05**:');
+
+      const discSubset = discardProposalsBatch(sampleProposals, 'P02 P04');
+      expect(discSubset.ok).toBe(true);
+      expect(discSubset.discarded).toEqual(['P02', 'P04']);
+      expect(discSubset.proposalsMd).toContain('- [ ] **P05**:');
     });
   });
 });

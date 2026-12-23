@@ -229,6 +229,32 @@ export function discardProposal(
   proposalsMd: string,
   proposalId: string
 ): { ok: boolean; proposalsMd: string; reason?: string };
+export function parseProposalTargetArg(rawArg: string): {
+  mode: 'all' | 'ids' | 'invalid';
+  ids: string[];
+};
+export function approveProposalsBatch(
+  proposalsMd: string,
+  backlogMd: string,
+  targetArg: string
+): {
+  ok: boolean;
+  approved: { proposalId: string; taskId: string; proposalText?: string }[];
+  errors: { proposalId: string; reason?: string }[];
+  proposalsMd: string;
+  backlogMd: string;
+  reason?: string;
+};
+export function discardProposalsBatch(
+  proposalsMd: string,
+  targetArg: string
+): {
+  ok: boolean;
+  discarded: string[];
+  errors: { proposalId: string; reason?: string }[];
+  proposalsMd: string;
+  reason?: string;
+};
 export function appendCapability(
   capabilitiesMd: string,
   capabilityLine: string | null | undefined,

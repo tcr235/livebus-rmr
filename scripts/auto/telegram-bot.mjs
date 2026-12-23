@@ -5,8 +5,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import {
   addBacklogTask,
-  approveProposal,
-  discardProposal,
+  approveProposalsBatch,
+  discardProposalsBatch,
   formatActiveTaskStatus,
   parseBacklogTasks,
   parseProposals,
@@ -44,8 +44,9 @@ const TELEGRAM_BOT_COMMANDS = [
   { command: 'add', description: 'Adicionar tarefa ao fim do backlog' },
   { command: 'top', description: 'Adicionar tarefa prioritária no topo' },
   { command: 'propostas', description: 'Listar propostas do Scout' },
-  { command: 'aprovar', description: 'Aprovar proposta Pxx para o backlog' },
-  { command: 'descartar', description: 'Descartar proposta Pxx' },
+  { command: 'aprovar', description: 'Aprovar Pxx, lista (P01 P02) ou todas' },
+  { command: 'aprovar_todas', description: 'Aprovar todas as propostas pendentes' },
+  { command: 'descartar', description: 'Descartar Pxx, lista ou todas' },
   { command: 'pesquisar', description: 'Disparar Scout econômico' },
   { command: 'pr', description: 'Fechar lote atual e abrir/atualizar PR + APK' },
   { command: 'aprovar_pr', description: 'Aprovar PR (com ou sem ajustes pós-merge)' },
@@ -71,8 +72,9 @@ const HELP_TEXT = [
   '• /add <tarefa> — adiciona no fim da fila (ex.: /add Melhorar contraste do HUD)',
   '• /top <tarefa> — adiciona com prioridade máxima no topo',
   '• /propostas — lista propostas aguardando triagem',
-  '• /aprovar <Pxx> — move proposta ao backlog (ex.: /aprovar P01)',
-  '• /descartar <Pxx> — descarta proposta (ex.: /descartar P02)',
+  '• /aprovar <Pxx|todas> — aprova uma, várias ou todas (ex.: /aprovar P01 P02 ou /aprovar todas)',
+  '• /aprovar_todas — aprova todas as propostas pendentes de uma vez',
+  '• /descartar <Pxx|todas> — descarta uma, várias ou todas (ex.: /descartar P02 ou /descartar todas)',
   '• /pesquisar — executa o Agente 1 (Scout) agora',
   '',
   '**Release Gate & PR**',
@@ -308,6 +310,48 @@ async function handleStatus() {
   ].join('\n');
 }
 
+async function handleApproveProposals(targetArg) {
+  let result = null;
+  await withFileLock(MD_LOCK_FILE, async () => {
+    const proposalsMd = fs.existsSync(PROPOSALS_FILE) ? fs.readFileSync(PROPOSALS_FILE, 'utf8') : '';
+    const backlogMd = fs.existsSync(BACKLOG_FILE) ? fs.readFileSync(BACKLOG_FILE, 'utf8') : '';
+    result = approveProposalsBatch(proposalsMd, backlogMd, targetArg);
+    if (result.ok) {
+      fs.writeFileSync(PROPOSALS_FILE, result.proposalsMd, 'utf8');
+      fs.writeFileSync(BACKLOG_FILE, result.backlogMd, 'utf8');
+    }
+  });
+  if (!result?.ok) {
+    return result?.reason ?? 'Não foi possível aprovar as propostas.';
+  }
+
+  const { approved, errors } = result;
+  const first = approved[0];
+  const last = approved[approved.length - 1];
+  const rawCommitMsg =
+    approved.length === 1
+      ? `chore(backlog): approve ${first.proposalId} as ${first.taskId}`
+      : `chore(backlog): approve ${approved.length} proposals (${first.proposalId}-${last.proposalId}) as ${first.taskId}-${last.taskId}`;
+  const commitMsg = rawCommitMsg.length > 72 ? `chore(backlog): approve ${approved.length} proposals` : rawCommitMsg;
+
+  const commit = commitControlFile(['PROPOSALS.md', 'AUTONOMOUS_BACKLOG.md'], commitMsg);
+  const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
+
+  if (approved.length === 1 && errors.length === 0) {
+    return `Proposta **${first.proposalId}** aprovada e movida para o backlog como **${first.taskId}**${suffix}.`;
+  }
+
+  const lines = [
+    `**${approved.length} proposta(s) aprovada(s)**${suffix}:`,
+    '',
+    ...approved.map((item) => `• **${item.proposalId}** → **${item.taskId}**`),
+  ];
+  if (errors.length > 0) {
+    lines.push('', '**Ignoradas:**', ...errors.map((e) => `• ${e.proposalId}: ${e.reason}`));
+  }
+  return lines.join('\n');
+}
+
 function runAsyncReleaseAction(taskFn, label) {
   Promise.resolve()
     .then(taskFn)
@@ -393,56 +437,46 @@ async function handleCommand(rawText) {
         '',
         pending.map((p) => `• **${p.id}** — ${p.text}`).join('\n\n'),
         '',
-        'Use /aprovar Pxx ou /descartar Pxx',
+        'Use /aprovar_todas, /aprovar P01 P02 ou /descartar P01',
       ].join('\n');
     }
 
-    case '/aprovar': {
-      if (!/^P\d+$/i.test(arg)) {
-        return 'Uso: /aprovar Pxx';
-      }
-      let result = null;
-      await withFileLock(MD_LOCK_FILE, async () => {
-        const proposalsMd = fs.existsSync(PROPOSALS_FILE) ? fs.readFileSync(PROPOSALS_FILE, 'utf8') : '';
-        const backlogMd = fs.existsSync(BACKLOG_FILE) ? fs.readFileSync(BACKLOG_FILE, 'utf8') : '';
-        result = approveProposal(proposalsMd, backlogMd, arg);
-        if (result.ok) {
-          fs.writeFileSync(PROPOSALS_FILE, result.proposalsMd, 'utf8');
-          fs.writeFileSync(BACKLOG_FILE, result.backlogMd, 'utf8');
-        }
-      });
-      if (!result?.ok) {
-        return result?.reason ?? 'Não foi possível aprovar a proposta.';
-      }
-      const commit = commitControlFile(
-        ['PROPOSALS.md', 'AUTONOMOUS_BACKLOG.md'],
-        `chore(backlog): approve ${arg.toUpperCase()} as ${result.taskId}`
-      );
-      const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Proposta **${arg.toUpperCase()}** aprovada e movida para o backlog como **${result.taskId}**${suffix}.`;
-    }
+    case '/aprovar':
+      return handleApproveProposals(arg);
+
+    case '/aprovar_todas':
+      return handleApproveProposals('todas');
 
     case '/descartar': {
-      if (!/^P\d+$/i.test(arg)) {
-        return 'Uso: /descartar Pxx';
-      }
       let result = null;
       await withFileLock(MD_LOCK_FILE, async () => {
         const proposalsMd = fs.existsSync(PROPOSALS_FILE) ? fs.readFileSync(PROPOSALS_FILE, 'utf8') : '';
-        result = discardProposal(proposalsMd, arg);
+        result = discardProposalsBatch(proposalsMd, arg);
         if (result.ok) {
           fs.writeFileSync(PROPOSALS_FILE, result.proposalsMd, 'utf8');
         }
       });
       if (!result?.ok) {
-        return result?.reason ?? 'Não foi possível descartar a proposta.';
+        return result?.reason ?? 'Não foi possível descartar as propostas.';
       }
-      const commit = commitControlFile(
-        ['PROPOSALS.md'],
-        `chore(scout): discard proposal ${arg.toUpperCase()}`
-      );
+      const { discarded, errors } = result;
+      const commitMsg =
+        discarded.length === 1
+          ? `chore(scout): discard proposal ${discarded[0]}`
+          : `chore(scout): discard ${discarded.length} proposals`;
+      const commit = commitControlFile(['PROPOSALS.md'], commitMsg);
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Proposta **${arg.toUpperCase()}** descartada${suffix}.`;
+
+      if (discarded.length === 1 && errors.length === 0) {
+        return `Proposta **${discarded[0]}** descartada${suffix}.`;
+      }
+      const lines = [
+        `**${discarded.length} proposta(s) descartada(s)**${suffix}: ${discarded.map((id) => `**${id}**`).join(', ')}.`,
+      ];
+      if (errors.length > 0) {
+        lines.push('', '**Ignoradas:**', ...errors.map((e) => `• ${e.proposalId}: ${e.reason}`));
+      }
+      return lines.join('\n');
     }
 
     case '/pr': {
