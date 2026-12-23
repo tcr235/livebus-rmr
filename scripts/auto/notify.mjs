@@ -13,7 +13,7 @@ export function isTelegramConfigured() {
 
 /**
  * Envia mensagem para o usuário autorizado no Telegram usando fetch nativo (Node v22).
- * Falha silenciosamente se offline ou sem token configurado.
+ * Não quebra o fluxo em caso de falha de rede/token, mas registra status HTTP/erro em stderr.
  */
 export async function sendTelegram(text, options = {}) {
   const token = options.token ?? process.env.TELEGRAM_BOT_TOKEN;
@@ -32,23 +32,52 @@ export async function sendTelegram(text, options = {}) {
   let sentCount = 0;
 
   for (const chunk of chunks) {
-    try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: chunk,
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) {
-        return { ok: false, skipped: false, sentCount, status: response.status };
+    let lastError = null;
+    let delivered = false;
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: chunk,
+            disable_web_page_preview: true,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (response.ok) {
+          delivered = true;
+          sentCount += 1;
+          break;
+        }
+        let bodySnippet = '';
+        try {
+          bodySnippet = (await response.text()).replace(/\s+/g, ' ').trim().slice(0, 300);
+        } catch {
+          // ignora erro ao ler body
+        }
+        lastError = { status: response.status, detail: bodySnippet || 'empty_body' };
+        console.error(
+          `[notify] Telegram HTTP ${response.status} (tentativa ${attempt}/2): ${lastError.detail}`
+        );
+        if (response.status < 500 || attempt === 2) {
+          return { ok: false, skipped: false, sentCount, status: response.status, detail: lastError.detail };
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        lastError = { reason: 'network_error', detail: message };
+        console.error(`[notify] Telegram network error (tentativa ${attempt}/2): ${message}`);
+        if (attempt === 2) {
+          return { ok: false, skipped: false, sentCount, reason: 'network_error', detail: message };
+        }
       }
-      sentCount += 1;
-    } catch {
-      return { ok: false, skipped: false, sentCount, reason: 'network_error' };
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+
+    if (!delivered) {
+      return { ok: false, skipped: false, sentCount, ...lastError };
     }
   }
 
@@ -71,7 +100,9 @@ async function runCli() {
   }
   const result = await sendTelegram(text);
   if (!result.ok && !result.skipped) {
-    console.error(`[notify] Falha silenciosa ao enviar mensagem (${result.reason ?? result.status}).`);
+    console.error(
+      `[notify] Falha ao enviar mensagem (status=${result.status ?? result.reason}): ${result.detail ?? ''}`
+    );
   }
 }
 
