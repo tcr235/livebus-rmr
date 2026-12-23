@@ -4,9 +4,12 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import {
+  REVIEWER_JSON_SCHEMA,
   appendCapability,
+  formatFailureSnippet,
   getNextPendingTask,
   parseReviewerOutput,
+  runReviewerWithRetry,
   updateTaskStatus,
   validateAutomationBranch,
 } from './auto-lib.js';
@@ -130,18 +133,36 @@ function runDeterministicGate() {
   return { ok: failures.length === 0, errorOutput: failures.join('\n\n') };
 }
 
+const MAX_AGENTS_CHARS = 10_000;
+const MAX_DIFF_CHARS = 24_000;
+const MAX_NEW_FILE_CHARS = 8_000;
+const MAX_NEW_FILES_TOTAL_CHARS = 24_000;
+
 function collectDiffAndNewFiles() {
   const diff = runGit(['diff', '--no-color']);
   const untrackedRaw = runGit(['ls-files', '--others', '--exclude-standard']);
   const untrackedFiles = untrackedRaw ? untrackedRaw.split(/\r?\n/).filter(Boolean) : [];
   const newFilesContent = [];
+  let totalNewChars = 0;
 
   for (const rel of untrackedFiles.slice(0, 20)) {
+    if (totalNewChars >= MAX_NEW_FILES_TOTAL_CHARS) {
+      newFilesContent.push(`--- NEW FILE: ${rel} (omitido: limite agregado de contexto atingido) ---`);
+      continue;
+    }
     const abs = path.join(REPO_ROOT, rel);
     try {
       const stat = fs.statSync(abs);
       if (stat.isFile() && stat.size <= 32_000) {
-        newFilesContent.push(`--- NEW FILE: ${rel} ---\n${fs.readFileSync(abs, 'utf8')}`);
+        const remainingBudget = MAX_NEW_FILES_TOTAL_CHARS - totalNewChars;
+        const perFileLimit = Math.min(MAX_NEW_FILE_CHARS, remainingBudget);
+        const rawContent = fs.readFileSync(abs, 'utf8');
+        const content =
+          rawContent.length > perFileLimit
+            ? `${rawContent.slice(0, perFileLimit)}\n... [arquivo truncado]`
+            : rawContent;
+        newFilesContent.push(`--- NEW FILE: ${rel} ---\n${content}`);
+        totalNewChars += content.length;
       } else {
         newFilesContent.push(`--- NEW FILE: ${rel} (${stat.size} bytes, omitido) ---`);
       }
@@ -150,7 +171,8 @@ function collectDiffAndNewFiles() {
     }
   }
 
-  const trimmedDiff = diff.length > 40_000 ? `${diff.slice(0, 40_000)}\n... [diff truncado]` : diff;
+  const trimmedDiff =
+    diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n... [diff truncado]` : diff;
   return { diff: trimmedDiff, untrackedFiles, newFilesText: newFilesContent.join('\n\n') };
 }
 
@@ -181,14 +203,23 @@ function buildBuilderPrompt(task, repairContext = null) {
   return base.join('\n');
 }
 
-function buildReviewerPrompt(task, agentsMd, diffBundle) {
-  return [
+function buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry = false } = {}) {
+  const lines = [];
+  if (strictRetry) {
+    lines.push(
+      'ATENÇÃO: tentativa anterior não retornou JSON válido. NÃO chame nenhuma ferramenta, NÃO use markdown e responda IMEDIATAMENTE apenas com o objeto JSON puro.',
+      ''
+    );
+  }
+  lines.push(
     'Você é o Agente 3 (Reviewer independente, SOMENTE LEITURA) do repositório Busão RMR (`livebus`).',
+    'Os 4 portões determinísticos (`pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, `pnpm test:integration`) JÁ PASSARAM 100%.',
+    'NÃO chame nenhuma ferramenta — NÃO use run_command, read_file, etc., pois chamadas de ferramenta em modo headless abortam a execução sem gerar JSON.',
     'NÃO edite arquivos, NÃO rode comandos de terminal e NÃO faça commits.',
-    'Avalie se o diff abaixo implementa corretamente a tarefa respeitando `AGENTS.md`.',
+    'Avalie EXCLUSIVAMENTE com base no diff e arquivos fornecidos abaixo se a tarefa foi implementada corretamente respeitando `AGENTS.md`.',
     '',
     '=== REGRAS (AGENTS.md) ===',
-    agentsMd.slice(0, 12_000),
+    agentsMd.slice(0, MAX_AGENTS_CHARS),
     '',
     `=== TAREFA ${task.id} ===`,
     task.description,
@@ -199,15 +230,16 @@ function buildReviewerPrompt(task, agentsMd, diffBundle) {
     '=== NOVOS ARQUIVOS ===',
     diffBundle.newFilesText || '(nenhum novo arquivo)',
     '',
-    'RESPONDA EXCLUSIVAMENTE COM UM OBJETO JSON VÁLIDO (sem texto fora do JSON):',
+    'RESPONDA EXCLUSIVAMENTE COM UM OBJETO JSON VÁLIDO (sem texto fora do JSON, sem ```json``` e sem chamar ferramentas):',
     '{',
     '  "decision": "APPROVE" | "REQUEST_CHANGES",',
     '  "commitMessage": "feat(escopo): descrição curta em Conventional Commits",',
     '  "summary": "resumo de 1 frase em português",',
     '  "capabilityAdded": "1 linha curta para docs/CAPABILITIES.md ou null",',
     '  "issues": ["problema objetivo 1 se REQUEST_CHANGES"]',
-    '}',
-  ].join('\n');
+    '}'
+  );
+  return lines.join('\n');
 }
 
 async function handleTaskFailure(task, reason, state) {
@@ -354,27 +386,43 @@ async function runLoop() {
       process.exit(1);
     }
 
-    const reviewerRun = runAgyPrompt({
-      prompt: buildReviewerPrompt(task, agentsMd, diffBundle),
-      cwd: REPO_ROOT,
-      mode: 'readonly',
+    const reviewAttempt = await runReviewerWithRetry({
+      invokeReviewer: ({ strictRetry }) =>
+        runAgyPrompt({
+          prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
+          cwd: REPO_ROOT,
+          mode: 'readonly',
+          outputFormat: 'json',
+          jsonSchema: REVIEWER_JSON_SCHEMA,
+        }),
+      parseOutput: parseReviewerOutput,
+      onRetry: ({ run, reason }) => {
+        const snippet = formatFailureSnippet(run?.stdout, run?.stderr, 500);
+        appendLog(
+          `[loop] Reviewer tentativa 1 inválida em ${task.id} (exit=${run?.exitCode ?? 'unknown'}): ${reason} | ${snippet}. Executando 1 retry barato do Reviewer.`
+        );
+      },
     });
-    if (reviewerRun.isQuotaError) {
+
+    if (reviewAttempt.isQuotaError) {
       revertWorktree();
       appendLog(`[loop] Cota esgotada durante Reviewer em ${task.id}. Worktree revertido sem contar falha.`);
       process.exit(0);
     }
-    if (!reviewerRun.ok) {
-      await handleTaskFailure(task, `Reviewer falhou (exit ${reviewerRun.exitCode}).`, state);
+    if (!reviewAttempt.ok) {
+      const lastRun = reviewAttempt.lastRun;
+      const snippet = formatFailureSnippet(lastRun?.stdout, lastRun?.stderr, 500);
+      appendLog(
+        `[loop] Reviewer diagnóstico final em ${task.id} (tentativas=${reviewAttempt.attempts}, exit=${lastRun?.exitCode ?? 'unknown'}, cmd=${lastRun?.commandUsed ?? 'n/a'}): ${snippet}`
+      );
+      await handleTaskFailure(
+        task,
+        `${reviewAttempt.reason} (exit ${lastRun?.exitCode ?? 'unknown'})`,
+        state
+      );
       process.exit(1);
     }
-
-    const parsedReview = parseReviewerOutput(reviewerRun.stdout);
-    if (!parsedReview.ok) {
-      await handleTaskFailure(task, `Resposta inválida do Reviewer: ${parsedReview.reason}`, state);
-      process.exit(1);
-    }
-    review = parsedReview.value;
+    review = reviewAttempt.value;
 
     if (review.decision === 'APPROVE') {
       break;

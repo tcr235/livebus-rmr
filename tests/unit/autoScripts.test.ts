@@ -7,6 +7,7 @@ import {
   detectAgyCapabilities,
   discardProposal,
   evaluateQuota,
+  formatFailureSnippet,
   getNextPendingTask,
   isQuotaErrorText,
   parseBacklogTasks,
@@ -15,6 +16,7 @@ import {
   parseQuotaOutput,
   parseReviewerOutput,
   parseScoutOutput,
+  runReviewerWithRetry,
   updateTaskStatus,
   validateAutomationBranch,
 } from '../../scripts/auto/auto-lib';
@@ -69,9 +71,179 @@ describe('scripts/auto/auto-lib — utilitários de automação v2', () => {
       expect(result.value?.decision).toBe('APPROVE');
     });
 
-    it('rejeita JSON inválido ou decision desconhecida', () => {
+    it('extrai JSON real mesmo com chaves soltas {} antes dele na prosa', () => {
+      const raw = [
+        'Verifiquei o componente `{children}` e o estilo `{ color: theme.text }`.',
+        '{"decision":"APPROVE","commitMessage":"feat(ui): error boundary","summary":"Aprovado.","capabilityAdded":"Error Boundary global","issues":[]}',
+      ].join('\n');
+
+      const result = parseReviewerOutput(raw);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('APPROVE');
+      expect(result.value?.commitMessage).toBe('feat(ui): error boundary');
+    });
+
+    it('ignora blocos cercados não-JSON e extrai o segundo bloco com decision válida', () => {
+      const raw = [
+        'Exemplo de trecho analisado:',
+        '```tsx',
+        'const style = { flex: 1 };',
+        '```',
+        'Revisão final:',
+        '```json',
+        '{"decision":"REQUEST_CHANGES","commitMessage":"fix(ui): adjust error view","summary":"Falta testID","capabilityAdded":null,"issues":["Adicionar testID"]}',
+        '```',
+      ].join('\n');
+
+      const result = parseReviewerOutput(raw);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('REQUEST_CHANGES');
+      expect(result.value?.issues).toEqual(['Adicionar testID']);
+    });
+
+    it('desembrulha envelope JSON do agy (--output-format json --json-schema)', () => {
+      const envelope = JSON.stringify({
+        conversation_id: 'abc-123',
+        status: 'SUCCESS',
+        response: '{"decision":"APPROVE","commitMessage":"feat: ok","summary":"Ok","capabilityAdded":null,"issues":[]}',
+        structured_output: {
+          decision: 'APPROVE',
+          commitMessage: 'feat(app): global error boundary',
+          summary: 'Implementado corretamente.',
+          capabilityAdded: 'Error Boundary global em src/app/_layout.tsx',
+          issues: [],
+        },
+      });
+
+      const result = parseReviewerOutput(envelope);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('APPROVE');
+      expect(result.value?.commitMessage).toBe('feat(app): global error boundary');
+      expect(result.value?.capabilityAdded).toBe('Error Boundary global em src/app/_layout.tsx');
+    });
+
+    it('desembrulha envelope JSON do agy contendo JSON do Reviewer apenas em response string', () => {
+      const envelope = JSON.stringify({
+        status: 'SUCCESS',
+        response: 'Análise concluída:\n```json\n{"decision":"APPROVE","commitMessage":"feat: ok","summary":"Ok","capabilityAdded":null,"issues":[]}\n```',
+      });
+
+      const result = parseReviewerOutput(envelope);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('APPROVE');
+    });
+
+    it('desembrulha envelope NDJSON (stream-json) do agy com eventos init e result', () => {
+      const ndjson = [
+        JSON.stringify({ event: 'init', init: { model: 'gemini-4-neon-high' } }),
+        JSON.stringify({ event: 'progress', text: 'Analisando diff...' }),
+        JSON.stringify({
+          event: 'result',
+          result: {
+            response: '{"decision":"REQUEST_CHANGES","commitMessage":"fix: review","summary":"Ajustar teste","capabilityAdded":null,"issues":["Cobrir botão retry"]}',
+          },
+        }),
+      ].join('\n');
+
+      const result = parseReviewerOutput(ndjson);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('REQUEST_CHANGES');
+      expect(result.value?.issues).toEqual(['Cobrir botão retry']);
+    });
+
+    it('rejeita saída vazia, JSON sem decision ou decision desconhecida', () => {
+      expect(parseReviewerOutput('').ok).toBe(false);
       expect(parseReviewerOutput('sem json aqui').ok).toBe(false);
+      expect(parseReviewerOutput('{"foo":"bar"}').ok).toBe(false);
       expect(parseReviewerOutput('{"decision":"MAYBE"}').ok).toBe(false);
+    });
+  });
+
+  describe('runReviewerWithRetry e formatFailureSnippet', () => {
+    it('retorna sucesso na primeira tentativa sem acionar retry', async () => {
+      const invokeReviewer = jest.fn(async () => ({
+        ok: true,
+        exitCode: 0,
+        stdout: '{"decision":"APPROVE","commitMessage":"feat: a","summary":"ok","capabilityAdded":null,"issues":[]}',
+        stderr: '',
+      }));
+      const onRetry = jest.fn();
+
+      const result = await runReviewerWithRetry({ invokeReviewer, onRetry });
+      expect(result.ok).toBe(true);
+      expect(result.attempts).toBe(1);
+      expect(result.value?.decision).toBe('APPROVE');
+      expect(invokeReviewer).toHaveBeenCalledTimes(1);
+      expect(invokeReviewer).toHaveBeenCalledWith({ attempt: 1, strictRetry: false });
+      expect(onRetry).not.toHaveBeenCalled();
+    });
+
+    it('faz 1 retry imediato com strictRetry=true quando a 1ª resposta vem vazia/inválida', async () => {
+      const invokeReviewer = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          exitCode: 0,
+          stdout: '{"decision":"APPROVE","commitMessage":"feat: b","summary":"ok na 2a","capabilityAdded":null,"issues":[]}',
+          stderr: '',
+        });
+      const onRetry = jest.fn();
+
+      const result = await runReviewerWithRetry({ invokeReviewer, onRetry });
+      expect(result.ok).toBe(true);
+      expect(result.attempts).toBe(2);
+      expect(result.value?.summary).toBe('ok na 2a');
+      expect(invokeReviewer).toHaveBeenNthCalledWith(1, { attempt: 1, strictRetry: false });
+      expect(invokeReviewer).toHaveBeenNthCalledWith(2, { attempt: 2, strictRetry: true });
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('falha limpo após 2 respostas inválidas do Reviewer', async () => {
+      const invokeReviewer = jest.fn(async () => ({
+        ok: true,
+        exitCode: 0,
+        stdout: 'texto sem json',
+        stderr: 'warning',
+      }));
+
+      const result = await runReviewerWithRetry({ invokeReviewer });
+      expect(result.ok).toBe(false);
+      expect(result.isQuotaError).toBe(false);
+      expect(result.attempts).toBe(2);
+      expect(result.reason).toContain('JSON estruturado não encontrado');
+      expect(invokeReviewer).toHaveBeenCalledTimes(2);
+    });
+
+    it('não faz retry quando erro é de cota', async () => {
+      const invokeReviewer = jest.fn(async () => ({
+        ok: false,
+        exitCode: 1,
+        isQuotaError: true,
+        stdout: '',
+        stderr: '429 RESOURCE_EXHAUSTED',
+      }));
+      const onRetry = jest.fn();
+
+      const result = await runReviewerWithRetry({ invokeReviewer, onRetry });
+      expect(result.ok).toBe(false);
+      expect(result.isQuotaError).toBe(true);
+      expect(result.attempts).toBe(1);
+      expect(invokeReviewer).toHaveBeenCalledTimes(1);
+      expect(onRetry).not.toHaveBeenCalled();
+    });
+
+    it('sanitiza e limita stderr/stdout em formatFailureSnippet', () => {
+      const snippet = formatFailureSnippet('a'.repeat(700), 'erro\u0000\nfinal', 100);
+      expect(snippet).toContain('stderr: erro\nfinal');
+      expect(snippet).toContain(`stdout: ${'a'.repeat(100)}`);
+      expect(snippet).not.toContain('\u0000');
+      expect(formatFailureSnippet('', '')).toBe('(stdout e stderr vazios)');
     });
   });
 
@@ -263,6 +435,7 @@ Flags:
       --mode        Execution mode (auto, plan)
       --model       Model name
       --output-format Format (text, json)
+      --json-schema   Enforce structured JSON schema
 `;
       const caps = detectAgyCapabilities(help);
       expect(caps.hasPrintFlag).toBe(true);
@@ -271,6 +444,7 @@ Flags:
       expect(caps.hasModeFlag).toBe(true);
       expect(caps.hasModelFlag).toBe(true);
       expect(caps.hasOutputFormatFlag).toBe(true);
+      expect(caps.hasJsonSchemaFlag).toBe(true);
       expect(caps.hasUsageSubcommand).toBe(true);
       expect(caps.hasEffortFlag).toBe(false);
     });

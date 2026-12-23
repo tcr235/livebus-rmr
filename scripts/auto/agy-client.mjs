@@ -169,12 +169,32 @@ export function runAgyQuota(agyBin = resolveAgyBinary()) {
   );
 }
 
+const MAX_PROMPT_BYTES = 96_000;
+
+function truncatePromptUtf8(prompt, maxBytes = MAX_PROMPT_BYTES) {
+  const text = String(prompt ?? '');
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) {
+    return text;
+  }
+  const marker = '\n\n[prompt truncado por segurança para evitar limite de argumento do SO (MAX_ARG_STRLEN)]';
+  const targetBytes = Math.max(1024, maxBytes - Buffer.byteLength(marker, 'utf8'));
+  let end = targetBytes;
+  // evita cortar caractere UTF-8 multi-byte no meio
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return `${buf.subarray(0, end).toString('utf8')}${marker}`;
+}
+
 export function runAgyPrompt({
   prompt,
   cwd,
   mode = 'readonly',
   model = null,
   effort = null,
+  outputFormat = null,
+  jsonSchema = null,
   timeoutMs = 15 * 60 * 1000,
 }) {
   const agyBin = resolveAgyBinary();
@@ -193,24 +213,41 @@ export function runAgyPrompt({
   const probe = probeAgyCapabilities(agyBin);
   const caps = probe.capabilities;
   const args = [];
+  const logArgs = [];
 
   if (caps.hasSandboxFlag) {
     args.push('--sandbox');
+    logArgs.push('--sandbox');
   }
   if (caps.hasModeFlag) {
-    args.push('--mode', mode === 'builder' ? 'auto' : 'plan');
+    const agyMode = mode === 'builder' ? 'auto' : 'plan';
+    args.push('--mode', agyMode);
+    logArgs.push('--mode', agyMode);
   }
   const effectiveModel = model || (mode === 'builder' ? process.env.AUTO_BUILDER_MODEL : process.env.AUTO_REVIEWER_MODEL);
   if (effectiveModel && caps.hasModelFlag) {
     args.push('--model', effectiveModel);
+    logArgs.push('--model', effectiveModel);
   }
   const effectiveEffort = effort || process.env.AUTO_AGY_EFFORT;
   if (effectiveEffort && caps.hasEffortFlag) {
     args.push('--effort', effectiveEffort);
+    logArgs.push('--effort', effectiveEffort);
+  }
+  if (jsonSchema && caps.hasJsonSchemaFlag && caps.hasOutputFormatFlag) {
+    const format = outputFormat || 'json';
+    const schemaString = typeof jsonSchema === 'string' ? jsonSchema : JSON.stringify(jsonSchema);
+    args.push('--output-format', format, '--json-schema', schemaString);
+    logArgs.push('--output-format', format, '--json-schema', '<schema>');
+  } else if (outputFormat && caps.hasOutputFormatFlag) {
+    args.push('--output-format', outputFormat);
+    logArgs.push('--output-format', outputFormat);
   }
 
   const printFlag = caps.printFlag ?? '-p';
-  args.push(printFlag, prompt);
+  const safePrompt = truncatePromptUtf8(prompt, MAX_PROMPT_BYTES);
+  args.push(printFlag, safePrompt);
+  logArgs.push(printFlag, '<prompt>');
 
   const run = spawnSync(agyBin, args, {
     cwd,
@@ -232,7 +269,7 @@ export function runAgyPrompt({
     exitCode,
     stdout,
     stderr,
-    commandUsed: `${agyBin} ${args.slice(0, -1).join(' ')} <prompt>`,
+    commandUsed: `${agyBin} ${logArgs.join(' ')}`,
   };
 }
 
