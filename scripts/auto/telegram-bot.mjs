@@ -145,6 +145,51 @@ function getCurrentBranch() {
   }
 }
 
+function getGitLogSummary(ref = 'HEAD', limit = 10) {
+  try {
+    return execFileSync('git', ['log', '--oneline', '-n', String(limit), ref], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    return '(indisponível)';
+  }
+}
+
+function collectAskContext() {
+  const parts = [
+    `Branch atual: ${getCurrentBranch()}`,
+    `Release Gate:\n${formatReleaseGateStatusLine(loadReleaseGate(), getBatchSize())}`,
+    `Últimos commits (HEAD):\n${getGitLogSummary('HEAD', 10)}`,
+    `Últimos commits (origin/main):\n${getGitLogSummary('origin/main', 10)}`,
+  ];
+
+  const capabilitiesFile = path.join(REPO_ROOT, 'docs', 'CAPABILITIES.md');
+  if (fs.existsSync(capabilitiesFile)) {
+    const capText = fs.readFileSync(capabilitiesFile, 'utf8').slice(0, 3000);
+    parts.push(`docs/CAPABILITIES.md:\n${capText}`);
+  }
+  if (fs.existsSync(BACKLOG_FILE)) {
+    const backlogText = fs.readFileSync(BACKLOG_FILE, 'utf8').slice(0, 3000);
+    parts.push(`AUTONOMOUS_BACKLOG.md:\n${backlogText}`);
+  }
+  return parts.join('\n\n');
+}
+
+function buildAskPrompt(question, context) {
+  return [
+    'Responda de forma concisa em português (SOMENTE LEITURA, não altere arquivos).',
+    'IMPORTANTE: NÃO chame `run_command` nem execute comandos no terminal (comandos de shell são bloqueados no modo headless e encerram a resposta vazia).',
+    'Use o contexto abaixo; se precisar verificar detalhes do código-fonte, use apenas ferramentas de leitura de arquivo.',
+    '',
+    '=== CONTEXTO ATUAL DO REPOSITÓRIO ===',
+    context,
+    '',
+    '=== PERGUNTA DO USUÁRIO ===',
+    question,
+  ].join('\n');
+}
+
 function commitControlFile(files, message) {
   const branch = getCurrentBranch();
   const check = validateAutomationBranch(branch, REQUIRED_BRANCH);
@@ -405,16 +450,25 @@ async function handleCommand(rawText) {
       if (!arg) {
         return 'Uso: /ask <pergunta>';
       }
+      const askModel = process.env.AUTO_ASK_MODEL || undefined;
       const run = runAgyPrompt({
-        prompt: `Responda de forma concisa em português (SOMENTE LEITURA, não altere arquivos):\n\n${arg}`,
+        prompt: buildAskPrompt(arg, collectAskContext()),
         cwd: REPO_ROOT,
         mode: 'readonly',
+        model: askModel,
         timeoutMs: 120_000,
       });
       if (!run.ok) {
         return `Erro ao consultar agy (exit ${run.exitCode}): ${(run.stderr || run.stdout).slice(0, 600)}`;
       }
-      return run.stdout.trim() || '(resposta vazia)';
+      const replyText = run.stdout.trim();
+      if (!replyText) {
+        console.error(
+          `[telegram-bot] /ask retornou stdout vazio (exit=${run.exitCode}, model=${askModel || 'default'})`
+        );
+        return 'Sem resposta textual do agy (provável bloqueio de ferramenta em modo headless). Tente reformular a pergunta ou use /status.';
+      }
+      return replyText;
     }
 
     default:
@@ -471,6 +525,8 @@ async function pollLoop() {
     }
   }
 }
+
+export { buildAskPrompt, collectAskContext, handleCommand };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   pollLoop();
