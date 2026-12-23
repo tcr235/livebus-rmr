@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { Layers, LocateFixed, Star } from 'lucide-react-native';
+import { Info, Layers, LocateFixed, Star } from 'lucide-react-native';
 
 import { elevation, radii, spacing, touchTargetMin } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
@@ -12,6 +12,7 @@ interface QuickActionsProps {
   onCenterGps: () => void;
   onOpenFavorites: () => void;
   onOpenLayers?: () => void;
+  onOpenAbout?: () => void;
 }
 
 export function QuickActions({
@@ -21,6 +22,7 @@ export function QuickActions({
   onCenterGps,
   onOpenFavorites,
   onOpenLayers,
+  onOpenAbout,
 }: QuickActionsProps) {
   const theme = useTheme();
 
@@ -77,6 +79,18 @@ export function QuickActions({
             color={hasExtraLayersActive ? theme.micromobility.bike : theme.surface.textPrimary}
           />
           {hasExtraLayersActive ? <View style={styles.activeDot} /> : null}
+        </Pressable>
+      ) : null}
+
+      {onOpenAbout ? (
+        <Pressable
+          testID="quick-about-button"
+          style={styles.fab}
+          onPress={onOpenAbout}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir sobre, fontes de dados e aviso legal"
+        >
+          <Info size={21} color={theme.surface.textPrimary} />
         </Pressable>
       ) : null}
 

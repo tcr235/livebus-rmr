@@ -423,6 +423,7 @@ export function discoverTopologyChains(params: {
           for (const c2 of candidates2) {
             const p2 = network.patterns[c2.patternIdx]!;
             if (p2.routeId === p1.routeId) continue;
+            if (c2.destAccess.stop.stopId === origEntry.access.stop.stopId) continue;
 
             const totalWalkMeters =
               origEntry.access.walkMeters + xfer.walkMeters + c2.destAccess.walkMeters;
@@ -534,6 +535,7 @@ export function discoverTopologyChains(params: {
               for (const c3 of candidates3) {
                 const p3 = network.patterns[c3.patternIdx]!;
                 if (p3.routeId === p2.routeId) continue;
+                if (c3.destAccess.stop.stopId === hub.originAccess.stop.stopId) continue;
 
                 const totalWalkMeters =
                   hub.originAccess.walkMeters +
@@ -556,6 +558,11 @@ export function discoverTopologyChains(params: {
                   xfer2.walkSeconds +
                   c3.destAccess.walkSeconds;
                 const estDuration = hub.estTime + xfer1.walkSeconds + p2Ride + xfer2.walkSeconds + p3Ride + c3.destAccess.walkSeconds + 720;
+                const nonTiTransfers = (xfer1.isInsideTi ? 0 : 1) + (xfer2.isInsideTi ? 0 : 1);
+                const farePenalty =
+                  nonTiTransfers === 0 || (nonTiTransfers === 1 && estDuration <= 7200)
+                    ? 0
+                    : EXTRA_FARE_PENALTY_SECONDS;
 
                 registerChain({
                   signature: `${hub.leg1.pattern.routeId}:${hub.leg1.pattern.directionId}>${p2.routeId}:${p2.directionId}>${p3.routeId}:${p3.directionId}`,
@@ -584,7 +591,7 @@ export function discoverTopologyChains(params: {
                   estimatedScore:
                     estDuration +
                     2 * TRANSFER_PENALTY_SECONDS +
-                    EXTRA_FARE_PENALTY_SECONDS +
+                    farePenalty +
                     Math.round(totalWalkSec * 0.25),
                 });
               }
@@ -638,10 +645,11 @@ export function discoverTopologyChains(params: {
       ? a.legs.length - b.legs.length
       : a.estimatedDurationSeconds - b.estimatedDurationSeconds
   );
-  const isSingleFareEstimate = (ch: TopologyCandidateChain) =>
-    ch.legs.length === 1 ||
-    ch.transfers.every((t) => t.isInsideTi) ||
-    ch.estimatedDurationSeconds <= 7200;
+  const isSingleFareEstimate = (ch: TopologyCandidateChain) => {
+    if (ch.legs.length <= 1) return true;
+    const nonTiTransfers = ch.transfers.filter((t) => !t.isInsideTi).length;
+    return nonTiTransfers === 0 || (nonTiTransfers === 1 && ch.estimatedDurationSeconds <= 7200);
+  };
   const byEconomical = [...allChains].sort((a, b) => {
     const aSingle = isSingleFareEstimate(a) ? 0 : 1;
     const bSingle = isSingleFareEstimate(b) ? 0 : 1;
@@ -651,10 +659,15 @@ export function discoverTopologyChains(params: {
   });
 
   // Preserva diversidade Pareto garantindo fatia dedicada às menores caminhadas
-  addTop(byScore, 10);
-  addTop(byWalk, 10);
-  addTop(byTransfers, 5);
-  addTop(byEconomical, 5);
+  const scoreQuota = Math.min(10, Math.max(2, Math.floor(maxChains * 0.5)));
+  const walkQuota = Math.min(10, Math.max(2, Math.floor(maxChains * 0.5)));
+  const transferQuota = Math.min(5, Math.max(1, Math.floor(maxChains * 0.2)));
+  const economicalQuota = Math.min(5, Math.max(1, Math.floor(maxChains * 0.2)));
+
+  addTop(byScore, scoreQuota);
+  addTop(byWalk, walkQuota);
+  addTop(byTransfers, transferQuota);
+  addTop(byEconomical, economicalQuota);
   addTop(byScore, maxChains);
 
   return Array.from(selected.values()).sort((a, b) => a.estimatedScore - b.estimatedScore);

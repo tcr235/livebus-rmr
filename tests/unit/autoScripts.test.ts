@@ -3,18 +3,31 @@ import {
   appendCapability,
   appendProposals,
   approveProposal,
+  buildReleasePrBody,
+  buildReleasePrTitle,
   chunkTelegramMessage,
+  createEmptyReleaseGate,
   detectAgyCapabilities,
   discardProposal,
   evaluateQuota,
+  extractGateFailureSummary,
+  formatFailureSnippet,
   getNextPendingTask,
   isQuotaErrorText,
+  markReleaseGateAwaitingReview,
+  markReleaseGateFixing,
+  normalizeCommitMessage,
   parseBacklogTasks,
   parseEnvContent,
   parseProposals,
   parseQuotaOutput,
   parseReviewerOutput,
   parseScoutOutput,
+  parseTelegramCommand,
+  recordTaskInReleaseGate,
+  removeTaskFromReleaseGate,
+  runReviewerWithRetry,
+  shouldTriggerReleaseGate,
   updateTaskStatus,
   validateAutomationBranch,
 } from '../../scripts/auto/auto-lib';
@@ -69,9 +82,179 @@ describe('scripts/auto/auto-lib — utilitários de automação v2', () => {
       expect(result.value?.decision).toBe('APPROVE');
     });
 
-    it('rejeita JSON inválido ou decision desconhecida', () => {
+    it('extrai JSON real mesmo com chaves soltas {} antes dele na prosa', () => {
+      const raw = [
+        'Verifiquei o componente `{children}` e o estilo `{ color: theme.text }`.',
+        '{"decision":"APPROVE","commitMessage":"feat(ui): error boundary","summary":"Aprovado.","capabilityAdded":"Error Boundary global","issues":[]}',
+      ].join('\n');
+
+      const result = parseReviewerOutput(raw);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('APPROVE');
+      expect(result.value?.commitMessage).toBe('feat(ui): error boundary');
+    });
+
+    it('ignora blocos cercados não-JSON e extrai o segundo bloco com decision válida', () => {
+      const raw = [
+        'Exemplo de trecho analisado:',
+        '```tsx',
+        'const style = { flex: 1 };',
+        '```',
+        'Revisão final:',
+        '```json',
+        '{"decision":"REQUEST_CHANGES","commitMessage":"fix(ui): adjust error view","summary":"Falta testID","capabilityAdded":null,"issues":["Adicionar testID"]}',
+        '```',
+      ].join('\n');
+
+      const result = parseReviewerOutput(raw);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('REQUEST_CHANGES');
+      expect(result.value?.issues).toEqual(['Adicionar testID']);
+    });
+
+    it('desembrulha envelope JSON do agy (--output-format json --json-schema)', () => {
+      const envelope = JSON.stringify({
+        conversation_id: 'abc-123',
+        status: 'SUCCESS',
+        response: '{"decision":"APPROVE","commitMessage":"feat: ok","summary":"Ok","capabilityAdded":null,"issues":[]}',
+        structured_output: {
+          decision: 'APPROVE',
+          commitMessage: 'feat(app): global error boundary',
+          summary: 'Implementado corretamente.',
+          capabilityAdded: 'Error Boundary global em src/app/_layout.tsx',
+          issues: [],
+        },
+      });
+
+      const result = parseReviewerOutput(envelope);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('APPROVE');
+      expect(result.value?.commitMessage).toBe('feat(app): global error boundary');
+      expect(result.value?.capabilityAdded).toBe('Error Boundary global em src/app/_layout.tsx');
+    });
+
+    it('desembrulha envelope JSON do agy contendo JSON do Reviewer apenas em response string', () => {
+      const envelope = JSON.stringify({
+        status: 'SUCCESS',
+        response: 'Análise concluída:\n```json\n{"decision":"APPROVE","commitMessage":"feat: ok","summary":"Ok","capabilityAdded":null,"issues":[]}\n```',
+      });
+
+      const result = parseReviewerOutput(envelope);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('APPROVE');
+    });
+
+    it('desembrulha envelope NDJSON (stream-json) do agy com eventos init e result', () => {
+      const ndjson = [
+        JSON.stringify({ event: 'init', init: { model: 'gemini-4-neon-high' } }),
+        JSON.stringify({ event: 'progress', text: 'Analisando diff...' }),
+        JSON.stringify({
+          event: 'result',
+          result: {
+            response: '{"decision":"REQUEST_CHANGES","commitMessage":"fix: review","summary":"Ajustar teste","capabilityAdded":null,"issues":["Cobrir botão retry"]}',
+          },
+        }),
+      ].join('\n');
+
+      const result = parseReviewerOutput(ndjson);
+      expect(result.ok).toBe(true);
+      expect(result.value?.decision).toBe('REQUEST_CHANGES');
+      expect(result.value?.issues).toEqual(['Cobrir botão retry']);
+    });
+
+    it('rejeita saída vazia, JSON sem decision ou decision desconhecida', () => {
+      expect(parseReviewerOutput('').ok).toBe(false);
       expect(parseReviewerOutput('sem json aqui').ok).toBe(false);
+      expect(parseReviewerOutput('{"foo":"bar"}').ok).toBe(false);
       expect(parseReviewerOutput('{"decision":"MAYBE"}').ok).toBe(false);
+    });
+  });
+
+  describe('runReviewerWithRetry e formatFailureSnippet', () => {
+    it('retorna sucesso na primeira tentativa sem acionar retry', async () => {
+      const invokeReviewer = jest.fn(async () => ({
+        ok: true,
+        exitCode: 0,
+        stdout: '{"decision":"APPROVE","commitMessage":"feat: a","summary":"ok","capabilityAdded":null,"issues":[]}',
+        stderr: '',
+      }));
+      const onRetry = jest.fn();
+
+      const result = await runReviewerWithRetry({ invokeReviewer, onRetry });
+      expect(result.ok).toBe(true);
+      expect(result.attempts).toBe(1);
+      expect(result.value?.decision).toBe('APPROVE');
+      expect(invokeReviewer).toHaveBeenCalledTimes(1);
+      expect(invokeReviewer).toHaveBeenCalledWith({ attempt: 1, strictRetry: false });
+      expect(onRetry).not.toHaveBeenCalled();
+    });
+
+    it('faz 1 retry imediato com strictRetry=true quando a 1ª resposta vem vazia/inválida', async () => {
+      const invokeReviewer = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          exitCode: 0,
+          stdout: '{"decision":"APPROVE","commitMessage":"feat: b","summary":"ok na 2a","capabilityAdded":null,"issues":[]}',
+          stderr: '',
+        });
+      const onRetry = jest.fn();
+
+      const result = await runReviewerWithRetry({ invokeReviewer, onRetry });
+      expect(result.ok).toBe(true);
+      expect(result.attempts).toBe(2);
+      expect(result.value?.summary).toBe('ok na 2a');
+      expect(invokeReviewer).toHaveBeenNthCalledWith(1, { attempt: 1, strictRetry: false });
+      expect(invokeReviewer).toHaveBeenNthCalledWith(2, { attempt: 2, strictRetry: true });
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('falha limpo após 2 respostas inválidas do Reviewer', async () => {
+      const invokeReviewer = jest.fn(async () => ({
+        ok: true,
+        exitCode: 0,
+        stdout: 'texto sem json',
+        stderr: 'warning',
+      }));
+
+      const result = await runReviewerWithRetry({ invokeReviewer });
+      expect(result.ok).toBe(false);
+      expect(result.isQuotaError).toBe(false);
+      expect(result.attempts).toBe(2);
+      expect(result.reason).toContain('JSON estruturado não encontrado');
+      expect(invokeReviewer).toHaveBeenCalledTimes(2);
+    });
+
+    it('não faz retry quando erro é de cota', async () => {
+      const invokeReviewer = jest.fn(async () => ({
+        ok: false,
+        exitCode: 1,
+        isQuotaError: true,
+        stdout: '',
+        stderr: '429 RESOURCE_EXHAUSTED',
+      }));
+      const onRetry = jest.fn();
+
+      const result = await runReviewerWithRetry({ invokeReviewer, onRetry });
+      expect(result.ok).toBe(false);
+      expect(result.isQuotaError).toBe(true);
+      expect(result.attempts).toBe(1);
+      expect(invokeReviewer).toHaveBeenCalledTimes(1);
+      expect(onRetry).not.toHaveBeenCalled();
+    });
+
+    it('sanitiza e limita stderr/stdout em formatFailureSnippet', () => {
+      const snippet = formatFailureSnippet('a'.repeat(700), 'erro\u0000\nfinal', 100);
+      expect(snippet).toContain('stderr: erro\nfinal');
+      expect(snippet).toContain(`stdout: ${'a'.repeat(100)}`);
+      expect(snippet).not.toContain('\u0000');
+      expect(formatFailureSnippet('', '')).toBe('(stdout e stderr vazios)');
     });
   });
 
@@ -263,6 +446,7 @@ Flags:
       --mode        Execution mode (auto, plan)
       --model       Model name
       --output-format Format (text, json)
+      --json-schema   Enforce structured JSON schema
 `;
       const caps = detectAgyCapabilities(help);
       expect(caps.hasPrintFlag).toBe(true);
@@ -271,6 +455,7 @@ Flags:
       expect(caps.hasModeFlag).toBe(true);
       expect(caps.hasModelFlag).toBe(true);
       expect(caps.hasOutputFormatFlag).toBe(true);
+      expect(caps.hasJsonSchemaFlag).toBe(true);
       expect(caps.hasUsageSubcommand).toBe(true);
       expect(caps.hasEffortFlag).toBe(false);
     });
@@ -291,6 +476,184 @@ Flags:
         TELEGRAM_BOT_TOKEN: 'abc123',
         AUTO_MIN_SESSION_PCT: '15',
       });
+    });
+  });
+
+  describe('Release Gate, comandos Telegram e Conventional Commits em inglês', () => {
+    it('transiciona estados idle -> awaiting_review -> fixing -> awaiting_review -> idle', () => {
+      let gate = createEmptyReleaseGate('auto/improvements');
+      expect(gate.status).toBe('idle');
+      expect(gate.tasks).toHaveLength(0);
+
+      gate = recordTaskInReleaseGate(
+        gate,
+        {
+          id: 'T01',
+          sha: '1111111abcdef',
+          commitMessage: 'feat(app): add global error boundary',
+          summary: 'Error boundary global implementado.',
+        },
+        '2026-12-23T14:00:00Z'
+      );
+      expect(shouldTriggerReleaseGate(gate, { batchSize: 3, pendingBacklogCount: 5 })).toEqual({
+        trigger: false,
+        reason: 'collecting',
+      });
+
+      gate = recordTaskInReleaseGate(gate, {
+        id: 'T02',
+        sha: '2222222abcdef',
+        commitMessage: 'feat(ui): add legal info modal',
+        summary: 'Modal sobre adicionado.',
+      });
+      gate = recordTaskInReleaseGate(gate, {
+        id: 'T03',
+        sha: '3333333abcdef',
+        commitMessage: 'feat(app): add first-run onboarding',
+        summary: 'Onboarding curto adicionado.',
+      });
+      expect(shouldTriggerReleaseGate(gate, { batchSize: 3, pendingBacklogCount: 4 })).toEqual({
+        trigger: true,
+        reason: 'batch_full',
+      });
+
+      gate = markReleaseGateAwaitingReview(
+        gate,
+        { prNumber: 12, prUrl: 'https://github.com/tcr235/livebus-rmr/pull/12' },
+        '2026-12-23T14:05:00Z'
+      );
+      expect(gate.status).toBe('awaiting_review');
+      expect(gate.prNumber).toBe(12);
+      expect(buildReleasePrTitle(gate.tasks)).toBe('feat(app): deliver autonomous batch T01-T03');
+      expect(buildReleasePrBody(gate)).toContain('T02');
+
+      // Remover uma task específica
+      const removed = removeTaskFromReleaseGate(gate, 'T02');
+      expect(removed.ok).toBe(true);
+      expect(removed.removedTask?.id).toBe('T02');
+      gate = removed.gate;
+      expect(gate.tasks.map((t) => t.id)).toEqual(['T01', 'T03']);
+
+      // Solicitar revisão -> fixing -> conclui correção dispara atualização imediata
+      gate = markReleaseGateFixing(gate, '2026-12-23T14:10:00Z');
+      expect(gate.status).toBe('fixing');
+      gate = recordTaskInReleaseGate(gate, {
+        id: 'T09',
+        sha: '4444444abcdef',
+        commitMessage: 'fix(ui): adjust modal spacing',
+        summary: 'Padding ajustado no modal.',
+      });
+      expect(shouldTriggerReleaseGate(gate, { batchSize: 3, pendingBacklogCount: 4 })).toEqual({
+        trigger: true,
+        reason: 'revision_complete',
+      });
+
+      // Backlog vazio também dispara o Release Gate mesmo com < batchSize
+      const single = recordTaskInReleaseGate(createEmptyReleaseGate(), {
+        id: 'T10',
+        sha: '5555555abcdef',
+        commitMessage: 'fix(routing): handle midnight wrap',
+        summary: 'Ajuste virada de meia-noite.',
+      });
+      expect(buildReleasePrTitle(single.tasks)).toBe('fix(routing): handle midnight wrap');
+      expect(shouldTriggerReleaseGate(single, { batchSize: 3, pendingBacklogCount: 0 })).toEqual({
+        trigger: true,
+        reason: 'backlog_empty',
+      });
+      expect(createEmptyReleaseGate().status).toBe('idle');
+    });
+
+    it('faz parsing de comandos do Telegram incluindo texto livre sem /', () => {
+      expect(parseTelegramCommand('/aprovar_pr')).toEqual({
+        isCommand: true,
+        cmd: '/aprovar_pr',
+        arg: '',
+        raw: '/aprovar_pr',
+      });
+      expect(parseTelegramCommand('/aprovar_pr@BusaoBot Aumentar fonte do botão')).toEqual({
+        isCommand: true,
+        cmd: '/aprovar_pr',
+        arg: 'Aumentar fonte do botão',
+        raw: '/aprovar_pr@BusaoBot Aumentar fonte do botão',
+      });
+      expect(parseTelegramCommand('/revisar_pr Corrigir contraste no modo escuro')).toEqual({
+        isCommand: true,
+        cmd: '/revisar_pr',
+        arg: 'Corrigir contraste no modo escuro',
+        raw: '/revisar_pr Corrigir contraste no modo escuro',
+      });
+      expect(parseTelegramCommand('/reverter T02')).toEqual({
+        isCommand: true,
+        cmd: '/reverter',
+        arg: 'T02',
+        raw: '/reverter T02',
+      });
+      expect(parseTelegramCommand('oi tudo bem?').isCommand).toBe(false);
+    });
+
+    it('suporta tarefas com titlePrefix no backlog e preserva o rótulo ao atualizar status', () => {
+      const base = '# Backlog\n\n- [x] **T08**: Feedback.\n';
+      const added = addBacklogTask(base, 'Aumentar área de toque do botão', {
+        position: 'top',
+        titlePrefix: 'Ajustes pós-PR #12',
+      });
+      expect(added.ok).toBe(true);
+      expect(added.taskId).toBe('T09');
+      expect(added.markdown).toContain('- [ ] **T09 — Ajustes pós-PR #12:** Aumentar área de toque do botão');
+      expect(getNextPendingTask(added.markdown)?.id).toBe('T09');
+
+      const done = updateTaskStatus(added.markdown, 'T09', 'done');
+      expect(done.ok).toBe(true);
+      expect(done.markdown).toContain('- [x] **T09 — Ajustes pós-PR #12:** Aumentar área de toque do botão');
+    });
+
+    it('normaliza e valida Conventional Commits em inglês (limite 72 chars, sem ponto final, fallback)', () => {
+      expect(normalizeCommitMessage('Feat(App): Add global error boundary.', 'T01')).toBe(
+        'feat(app): add global error boundary'
+      );
+      expect(
+        normalizeCommitMessage(
+          'feat(routing): implement a very long descriptive message that exceeds seventy two characters easily',
+          'T02'
+        ).length
+      ).toBeLessThanOrEqual(72);
+      expect(normalizeCommitMessage('Added error boundary without type', 'T03')).toBe(
+        'chore(auto): complete T03'
+      );
+      expect(normalizeCommitMessage('', 'T04')).toBe('chore(auto): complete T04');
+      expect(normalizeCommitMessage('fix(map): prevent crash on null bbox.\nextra body', 'T05')).toBe(
+        'fix(map): prevent crash on null bbox'
+      );
+    });
+
+    it('colapsa notas multilinha em updateTaskStatus e prioriza erro real em extractGateFailureSummary', () => {
+      const backlog = '# Backlog\n\n- [ ] **T04**: Hardening Android.\n';
+      const blocked = updateTaskStatus(backlog, 'T04', 'blocked', 'linha 1\n\nlinha 2\n  linha 3');
+      expect(blocked.ok).toBe(true);
+      expect(blocked.markdown).toContain('- [!] **T04**: Hardening Android. _(nota: linha 1 linha 2 linha 3)_');
+
+      const jestOutput = [
+        'pnpm test:unit (exit 1):',
+        '',
+        '> busao-rmr@1.0.0 test:unit',
+        '> jest --selectProjects unit',
+        '',
+        'PASS unit tests/unit/a.test.ts',
+        'PASS unit tests/unit/b.test.ts',
+        'PASS unit tests/unit/c.test.ts',
+        'PASS unit tests/unit/d.test.ts',
+        'PASS unit tests/unit/e.test.ts',
+        'PASS unit tests/unit/f.test.ts',
+        'Summary of all failing tests',
+        'FAIL tests/unit/addressGeocoding.test.ts',
+        '  signal=SIGSEGV, exitCode=null',
+      ].join('\n');
+
+      const summary = extractGateFailureSummary(jestOutput, 220);
+      expect(summary).toContain('pnpm test:unit (exit 1):');
+      expect(summary).toContain('FAIL tests/unit/addressGeocoding.test.ts');
+      expect(summary).toContain('SIGSEGV');
+      expect(summary).not.toContain('PASS unit tests/unit/a.test.ts');
     });
   });
 });

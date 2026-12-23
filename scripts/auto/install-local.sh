@@ -38,12 +38,18 @@ elif command -v agy >/dev/null 2>&1; then
   DETECTED_AGY="$(command -v agy)"
 fi
 
+DETECTED_GH=""
+if command -v gh >/dev/null 2>&1; then
+  DETECTED_GH="$(command -v gh)"
+fi
+
 echo "=== Detecção de Toolchain (Busão RMR Auto v2) ==="
 echo "Repo principal : $REPO_ROOT"
 echo "Worktree auto  : $WORKTREE_DIR (branch: $AUTO_BRANCH)"
 echo "Node detectado : ${DETECTED_NODE:-NAO ENCONTRADO}"
 echo "pnpm detectado : ${DETECTED_PNPM:-NAO ENCONTRADO}"
 echo "agy detectado  : ${DETECTED_AGY:-NAO ENCONTRADO}"
+echo "gh detectado   : ${DETECTED_GH:-NAO ENCONTRADO}"
 echo "Arquivo env    : $ENV_FILE"
 echo "Systemd user   : $SYSTEMD_USER_DIR"
 
@@ -58,9 +64,17 @@ if [[ -z "$DETECTED_AGY" ]]; then
   echo "        Depois rode 'agy' uma vez para autenticar sua conta."
 fi
 
+if [[ -z "$DETECTED_GH" ]]; then
+  echo "[aviso] GitHub CLI 'gh' não encontrada neste host. O Release Gate via PR exige 'gh' autenticado."
+fi
+
 NODE_DIR="$(dirname "$DETECTED_NODE")"
 PNPM_DIR="$(dirname "$DETECTED_PNPM")"
-AUTO_PATH="$NODE_DIR:$PNPM_DIR:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+GH_DIR=""
+if [[ -n "$DETECTED_GH" ]]; then
+  GH_DIR="$(dirname "$DETECTED_GH"):"
+fi
+AUTO_PATH="$NODE_DIR:$PNPM_DIR:${GH_DIR}$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo ""
@@ -90,6 +104,9 @@ AGY_BIN=${DETECTED_AGY:-$HOME/.local/bin/agy}
 # Reservas mínimas de cota (%)
 AUTO_MIN_SESSION_PCT=15
 AUTO_MIN_WEEKLY_PCT=20
+
+# Release Gate por lote (PR GitHub + APK no Firebase)
+AUTO_BATCH_SIZE=3
 
 # Modelos opcionais (deixe vazio para usar o padrão do agy)
 AUTO_BUILDER_MODEL=
@@ -122,11 +139,20 @@ else
   echo "[ok] Worktree já existe em $WORKTREE_DIR."
 fi
 
-# Linka o banco GTFS local (se existir no repo principal e não no worktree)
-if [[ -f "$REPO_ROOT/assets/db/rmr-transit.db" && ! -e "$WORKTREE_DIR/assets/db/rmr-transit.db" ]]; then
+# Vincula o banco GTFS local como hardlink (0 bytes extras, mas arquivo real dentro do worktree para o Metro/AssetRegistry)
+if [[ -f "$REPO_ROOT/assets/db/rmr-transit.db" ]]; then
   mkdir -p "$WORKTREE_DIR/assets/db"
-  ln -s "$REPO_ROOT/assets/db/rmr-transit.db" "$WORKTREE_DIR/assets/db/rmr-transit.db"
-  echo "[ok] Symlink de assets/db/rmr-transit.db criado no worktree."
+  if [[ -L "$WORKTREE_DIR/assets/db/rmr-transit.db" ]]; then
+    rm -f "$WORKTREE_DIR/assets/db/rmr-transit.db"
+  fi
+  if [[ ! -f "$WORKTREE_DIR/assets/db/rmr-transit.db" ]]; then
+    if ln "$REPO_ROOT/assets/db/rmr-transit.db" "$WORKTREE_DIR/assets/db/rmr-transit.db" 2>/dev/null; then
+      echo "[ok] Hardlink de assets/db/rmr-transit.db criado no worktree."
+    else
+      cp "$REPO_ROOT/assets/db/rmr-transit.db" "$WORKTREE_DIR/assets/db/rmr-transit.db"
+      echo "[ok] Cópia de assets/db/rmr-transit.db criada no worktree."
+    fi
+  fi
 fi
 
 # 4) Instala templates systemd em ~/.config/systemd/user/ (sem ativar)

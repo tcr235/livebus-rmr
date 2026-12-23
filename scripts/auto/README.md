@@ -33,21 +33,47 @@ agy
 
 ## Comandos do Bot do Telegram
 
+Ao iniciar, o bot registra automaticamente o menu nativo clicável via `setMyCommands`. Mensagens sem `/` recebem uma dica amigável sem gastar tokens.
+
+### Monitoramento
 | Comando | Ação |
 | --- | --- |
-| `/help` | Lista todos os comandos |
-| `/status` | Branch, estado (ativo/pausado), contagem do backlog e cota |
+| `/help` | Guia detalhado em seções com exemplos |
+| `/status` | Branch, estado (ativo/pausado), Release Gate/PR ou lote atual, backlog e cota |
+| `/pause` | Cria `.auto-loop.paused` (pausa loop e scout) |
+| `/resume` | Remove `.auto-loop.paused` |
+
+### Fila & Scout
+| Comando | Ação |
+| --- | --- |
 | `/add <tarefa>` | Adiciona tarefa `[ ]` ao fim de `AUTONOMOUS_BACKLOG.md` |
 | `/top <tarefa>` | Adiciona tarefa `[ ]` no topo da fila (prioridade máxima) |
 | `/propostas` | Lista propostas pendentes `[ ]` em `PROPOSALS.md` |
 | `/aprovar Pxx` | Move proposta para `AUTONOMOUS_BACKLOG.md` e marca `[x]` |
 | `/descartar Pxx` | Marca proposta como descartada `[-]` |
 | `/pesquisar` | Dispara o Agente 1 (Scout econômico) |
+
+### Release Gate & PR (GitHub CLI `gh` + Firebase App Distribution)
+| Comando | Ação |
+| --- | --- |
+| `/pr` | Fecha o lote atual sob demanda, abre/atualiza PR e publica APK |
+| `/aprovar_pr` | Faz squash-merge na `main` (sem `--delete-branch`), sincroniza o worktree e libera o loop |
+| `/aprovar_pr <ajustes>` | Faz merge na `main` e enfileira follow-up prioritário no topo do backlog |
+| `/revisar_pr <correção>` | Mantém o PR aberto, define status `fixing` e executa 1 correção imediata |
+| `/reverter <Txx>` | Executa `git revert` de uma task do lote e atualiza PR + APK |
+
+### Build & Consulta
+| Comando | Ação |
+| --- | --- |
 | `/run` | Dispara 1 ciclo do loop (Builder + Portão + Reviewer) |
 | `/build` | Dispara `build-and-publish.sh` (`eas` ou `firebase`) |
 | `/ask <pergunta>` | Consulta somente leitura ao repositório via `agy` |
-| `/pause` | Cria `.auto-loop.paused` (pausa loop e scout) |
-| `/resume` | Remove `.auto-loop.paused` |
+
+## Release Gate por lote e padrão de commits
+- Configure `AUTO_BATCH_SIZE=3` em `~/.config/busao-auto.env` (padrão `3`). Quando o lote atinge esse tamanho ou o backlog zera, `scripts/auto/release-gate.mjs` faz push de `auto/improvements`, abre/atualiza PR via `gh`, envia o APK via `build-and-publish.sh`, grava `.auto-release-gate.json` (`awaiting_review`) e pausa o loop sem gastar cota até sua decisão no Telegram.
+- **GitHub CLI (`gh`):** validado em `/usr/bin/gh` (`2.45.0`), autenticado como `tcr235` (SSH, escopo `repo`).
+- **Regra de `git worktree`:** nunca usa `gh pr merge --delete-branch` porque `main` permanece checked out em `~/livebus`. O merge é feito com `--squash --subject "<english-title>"` seguido de `git fetch origin main && git reset --hard origin/main`.
+- **Commits em inglês:** todos os commits gerados pela automação, títulos de PR e squash merge seguem **Conventional Commits em inglês** (`<type>(<scope>): <subject>`, imperativo, minúscula, `<= 72` caracteres, sem ponto final). `summary`, `capabilityAdded`, backlog, propostas e Telegram continuam em português.
 
 ## Segurança
 - O loop (`run-loop.mjs`), o Scout (`run-scout.mjs`) e os commits do bot recusam operar em `main`, `master` ou fora da branch isolada `auto/improvements`.

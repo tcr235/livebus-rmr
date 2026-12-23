@@ -133,10 +133,115 @@ function detectAgyCapabilities(helpText) {
     hasModelFlag: /--model\b/.test(text),
     hasEffortFlag: /--effort\b/.test(text),
     hasOutputFormatFlag: /--output-format\b/.test(text),
+    hasJsonSchemaFlag: /--json-schema\b/.test(text),
     hasUsageSubcommand: /(?:^|\s)usage(?:\s|$)/m.test(text),
     hasJsonFlag: /--json\b/.test(text),
   };
 }
+
+const CONVENTIONAL_COMMIT_TYPES = [
+  'feat',
+  'fix',
+  'refactor',
+  'test',
+  'docs',
+  'chore',
+  'perf',
+  'build',
+  'ci',
+  'style',
+];
+
+const CONVENTIONAL_COMMIT_PARSE_RE =
+  /^(feat|fix|refactor|test|docs|chore|perf|build|ci|style)(?:\(([a-z0-9._/-]+)\))?:\s*(.+)$/i;
+const CONVENTIONAL_COMMIT_STRICT_RE =
+  /^(feat|fix|refactor|test|docs|chore|perf|build|ci|style)(\([a-z0-9._/-]+\))?: .{3,72}$/;
+
+/**
+ * Normaliza e valida mensagens de commit no padrão Conventional Commits em inglês.
+ * - Formato: <type>(<scope>): <subject> (max 72 chars no cabeçalho)
+ * - Primeira letra do subject em minúscula, sem ponto final e sem quebras de linha.
+ * - Se vier fora do padrão, aplica fallback limpo em inglês.
+ * @param {string} rawMsg
+ * @param {string} [fallbackTaskId='task']
+ * @returns {string}
+ */
+function normalizeCommitMessage(rawMsg, fallbackTaskId = 'task') {
+  const safeTaskId = String(fallbackTaskId ?? 'task')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '') || 'task';
+  const fallback = `chore(auto): complete ${safeTaskId}`;
+
+  const firstLine = String(rawMsg ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) {
+    return fallback;
+  }
+
+  let cleaned = firstLine
+    .replace(/^[`"']+|[`"']+$/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[.;:]+$/g, '')
+    .trim();
+
+  const match = cleaned.match(CONVENTIONAL_COMMIT_PARSE_RE);
+  if (!match) {
+    return fallback;
+  }
+
+  const type = match[1].toLowerCase();
+  const scope = match[2] ? `(${match[2].toLowerCase()})` : '';
+  let subject = match[3]
+    .replace(/[.;:]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (subject.length < 3) {
+    return fallback;
+  }
+  subject = subject.charAt(0).toLowerCase() + subject.slice(1);
+
+  const prefix = `${type}${scope}: `;
+  const maxSubjectLen = 72 - prefix.length;
+  if (maxSubjectLen < 3) {
+    return fallback;
+  }
+  if (subject.length > maxSubjectLen) {
+    let truncated = subject.slice(0, maxSubjectLen);
+    const lastSpace = truncated.lastIndexOf(' ');
+    if (lastSpace >= 10) {
+      truncated = truncated.slice(0, lastSpace);
+    }
+    subject = truncated.replace(/[\s.,;:_-]+$/g, '').trim();
+  }
+
+  const candidate = `${prefix}${subject}`;
+  if (candidate.length > 72 || !CONVENTIONAL_COMMIT_STRICT_RE.test(candidate)) {
+    return fallback;
+  }
+  return candidate;
+}
+
+const REVIEWER_JSON_SCHEMA = {
+  type: 'object',
+  required: ['decision', 'commitMessage', 'summary', 'capabilityAdded', 'issues'],
+  properties: {
+    decision: { type: 'string', enum: ['APPROVE', 'REQUEST_CHANGES'] },
+    commitMessage: {
+      type: 'string',
+      description:
+        'Strictly in ENGLISH following Conventional Commits: <type>(<scope>): <subject>. Allowed types: feat, fix, refactor, test, docs, chore, perf, build, ci, style. Imperative present tense (add, fix, update, remove), lowercase first letter of subject, max 72 chars total, no trailing period.',
+    },
+    summary: { type: 'string', description: 'One-sentence summary in Portuguese.' },
+    capabilityAdded: {
+      type: ['string', 'null'],
+      description: 'Short one-line capability entry in Portuguese for docs/CAPABILITIES.md, or null.',
+    },
+    issues: { type: 'array', items: { type: 'string' } },
+  },
+};
 
 /**
  * Converte fração (0..1) ou percentual (0..100) em percentual arredondado [0, 100].
@@ -425,76 +530,206 @@ function isQuotaErrorText(text) {
 }
 
 /**
- * Extrai o primeiro objeto JSON válido de texto puro, bloco ```json``` ou texto com prosa.
- * @param {string} rawOutput
+ * Percorre texto procurando todos os blocos `{ ... }` balanceados que sejam JSON válidos.
+ * Diferente de parar no primeiro `{`, continua avançando quando um bloco `{...}` não é JSON.
+ * @param {string} text
+ * @returns {Record<string, unknown>[]}
  */
-function extractJsonObject(rawOutput) {
-  const raw = String(rawOutput ?? '').trim();
-  if (!raw) {
-    return null;
-  }
+function scanBalancedJsonObjects(text) {
+  const results = [];
+  const raw = String(text ?? '');
+  let idx = raw.indexOf('{');
 
-  try {
-    const direct = JSON.parse(raw);
-    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
-      return direct;
-    }
-  } catch {
-    // tenta extrair bloco cercado por markdown ou chaves balanceadas
-  }
+  while (idx !== -1) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let matchedEnd = -1;
 
-  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch && fenceMatch[1]) {
-    try {
-      const fenced = JSON.parse(fenceMatch[1].trim());
-      if (fenced && typeof fenced === 'object' && !Array.isArray(fenced)) {
-        return fenced;
+    for (let i = idx; i < raw.length; i += 1) {
+      const ch = raw[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
       }
-    } catch {
-      // continua para extração por chaves
-    }
-  }
-
-  const start = raw.indexOf('{');
-  if (start === -1) {
-    return null;
-  }
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        const candidate = raw.slice(start, i + 1);
-        try {
-          const parsed = JSON.parse(candidate);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed;
-          }
-        } catch {
-          return null;
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          matchedEnd = i;
+          break;
         }
       }
     }
+
+    if (matchedEnd !== -1) {
+      const candidate = raw.slice(idx, matchedEnd + 1);
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          results.push(parsed);
+          idx = raw.indexOf('{', matchedEnd + 1);
+          continue;
+        }
+      } catch {
+        // não é JSON válido; continua buscando a partir do próximo '{'
+      }
+    }
+    idx = raw.indexOf('{', idx + 1);
   }
-  return null;
+
+  return results;
+}
+
+/**
+ * Coleta recursivamente objetos JSON dentro de texto bruto, envelopes JSON/NDJSON do `agy`,
+ * blocos markdown cercados (` ```json ... ``` `) e varredura balanceada de chaves.
+ * @param {string} rawOutput
+ * @returns {Record<string, unknown>[]}
+ */
+function extractAllJsonObjects(rawOutput) {
+  const collected = [];
+  const visitedStrings = new Set();
+
+  function collectFromValue(value, depth) {
+    if (depth > 4 || value === null || value === undefined) {
+      return;
+    }
+    if (typeof value === 'string') {
+      collectFromText(value, depth + 1);
+      return;
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) {
+      return;
+    }
+
+    // Prioriza campos de envelope conhecidos do agy (ex.: structured_output antes do wrapper externo)
+    const obj = value;
+    if (obj.structured_output !== undefined) {
+      collectFromValue(obj.structured_output, depth + 1);
+    }
+    if (obj.response !== undefined) {
+      collectFromValue(obj.response, depth + 1);
+    }
+    if (obj.result !== undefined) {
+      collectFromValue(obj.result, depth + 1);
+    }
+    if (obj.output !== undefined) {
+      collectFromValue(obj.output, depth + 1);
+    }
+    if (obj.text !== undefined) {
+      collectFromValue(obj.text, depth + 1);
+    }
+    if (obj.message && typeof obj.message === 'object' && obj.message.content !== undefined) {
+      collectFromValue(obj.message.content, depth + 1);
+    }
+    if (obj.command && typeof obj.command === 'object' && obj.command.data !== undefined) {
+      collectFromValue(obj.command.data, depth + 1);
+    }
+
+    collected.push(obj);
+  }
+
+  function collectFromText(input, depth) {
+    const raw = String(input ?? '').trim();
+    if (!raw || depth > 4 || visitedStrings.has(raw)) {
+      return;
+    }
+    visitedStrings.add(raw);
+
+    // 1) JSON direto (com desembrulhamento de envelope)
+    try {
+      const direct = JSON.parse(raw);
+      if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+        collectFromValue(direct, depth);
+        return;
+      }
+    } catch {
+      // continua para NDJSON, fences e varredura balanceada
+    }
+
+    // 2) NDJSON (stream-json): tenta linhas de trás pra frente (resultado final primeiro)
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('{') && l.endsWith('}'));
+    if (lines.length > 1) {
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        try {
+          const lineObj = JSON.parse(lines[i]);
+          if (lineObj && typeof lineObj === 'object' && !Array.isArray(lineObj)) {
+            collectFromValue(lineObj, depth + 1);
+          }
+        } catch {
+          // ignora linha NDJSON inválida
+        }
+      }
+    }
+
+    // 3) Todos os blocos cercados ```json ... ``` ou ``` ... ```
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+    let fenceMatch;
+    while ((fenceMatch = fenceRe.exec(raw)) !== null) {
+      const inner = (fenceMatch[1] ?? '').trim();
+      if (!inner || !inner.includes('{')) {
+        continue;
+      }
+      try {
+        const fenced = JSON.parse(inner);
+        if (fenced && typeof fenced === 'object' && !Array.isArray(fenced)) {
+          collectFromValue(fenced, depth + 1);
+          continue;
+        }
+      } catch {
+        // tenta varredura balanceada dentro do bloco cercado
+      }
+      for (const found of scanBalancedJsonObjects(inner)) {
+        collectFromValue(found, depth + 1);
+      }
+    }
+
+    // 4) Varredura balanceada de todos os objetos `{ ... }` no texto completo
+    for (const found of scanBalancedJsonObjects(raw)) {
+      collectFromValue(found, depth + 1);
+    }
+  }
+
+  collectFromText(rawOutput, 0);
+  return collected;
+}
+
+/**
+ * Extrai um objeto JSON válido de texto puro, envelopes JSON/NDJSON, blocos ```json```
+ * ou texto com prosa. Quando `predicate` é informado, retorna o primeiro candidato que satisfaz o filtro.
+ * @param {string} rawOutput
+ * @param {(obj: Record<string, unknown>) => boolean} [predicate]
+ */
+function extractJsonObject(rawOutput, predicate) {
+  const candidates = extractAllJsonObjects(rawOutput);
+  if (candidates.length === 0) {
+    return null;
+  }
+  if (typeof predicate === 'function') {
+    return candidates.find((candidate) => predicate(candidate)) ?? null;
+  }
+  return candidates[0];
+}
+
+function isValidReviewerDecisionValue(val) {
+  if (typeof val !== 'string') {
+    return false;
+  }
+  const normalized = val.trim().toUpperCase();
+  return normalized === 'APPROVE' || normalized === 'REQUEST_CHANGES';
 }
 
 /**
@@ -502,7 +737,14 @@ function extractJsonObject(rawOutput) {
  * @param {string} rawOutput
  */
 function parseReviewerOutput(rawOutput) {
-  const obj = extractJsonObject(rawOutput);
+  const candidates = extractAllJsonObjects(rawOutput);
+  if (candidates.length === 0) {
+    return { ok: false, reason: 'JSON estruturado não encontrado na resposta do Reviewer.' };
+  }
+
+  const validObj = candidates.find((candidate) => isValidReviewerDecisionValue(candidate.decision));
+  const obj = validObj ?? candidates.find((candidate) => Object.prototype.hasOwnProperty.call(candidate, 'decision'));
+
   if (!obj) {
     return { ok: false, reason: 'JSON estruturado não encontrado na resposta do Reviewer.' };
   }
@@ -546,6 +788,118 @@ function parseReviewerOutput(rawOutput) {
 }
 
 /**
+ * Sanitiza e resume os últimos caracteres de stderr/stdout para log de diagnóstico.
+ * @param {string} stdout
+ * @param {string} stderr
+ * @param {number} [maxChars=500]
+ */
+function formatFailureSnippet(stdout, stderr, maxChars = 500) {
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 500;
+  const clean = (value) =>
+    String(value ?? '')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .replace(/\r\n/g, '\n')
+      .trim();
+
+  const stderrTail = clean(stderr).slice(-limit);
+  const stdoutTail = clean(stdout).slice(-limit);
+  const parts = [];
+  if (stderrTail) {
+    parts.push(`stderr: ${stderrTail}`);
+  }
+  if (stdoutTail) {
+    parts.push(`stdout: ${stdoutTail}`);
+  }
+  return parts.length > 0 ? parts.join(' | ') : '(stdout e stderr vazios)';
+}
+
+/**
+ * Extrai a parte mais informativa da falha de um portão determinístico
+ * (priorizando `Summary of all failing tests`, `FAIL ` ou `error TS`),
+ * evitando exibir apenas o cabeçalho e linhas `PASS`.
+ * @param {string} errorOutput
+ * @param {number} [maxChars=600]
+ * @returns {string}
+ */
+function extractGateFailureSummary(errorOutput, maxChars = 600) {
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 600;
+  const raw = String(errorOutput ?? '').replace(/\r\n/g, '\n').trim();
+  if (!raw) {
+    return '(sem saída de erro)';
+  }
+
+  const firstNewline = raw.indexOf('\n');
+  const header = firstNewline === -1 ? raw : raw.slice(0, firstNewline).trim();
+  const body = firstNewline === -1 ? '' : raw.slice(firstNewline + 1).trim();
+
+  if (!body || raw.length <= limit) {
+    return raw.slice(0, limit);
+  }
+
+  const markers = [
+    body.indexOf('Summary of all failing tests'),
+    body.search(/^FAIL\s+/m),
+    body.search(/error TS\d+:/),
+    body.search(/\bSIGSEGV\b|\bELIFECYCLE\b|Error:/),
+  ].filter((idx) => idx >= 0);
+
+  const bestIdx = markers.length > 0 ? Math.min(...markers) : -1;
+  const budget = Math.max(80, limit - header.length - 1);
+  const excerpt =
+    bestIdx >= 0
+      ? body.slice(bestIdx, bestIdx + budget).trim()
+      : body.slice(-budget).trim();
+
+  return `${header}\n${excerpt}`.slice(0, limit);
+}
+
+/**
+ * Executa o Reviewer com 1 retry barato imediato caso a resposta venha sem JSON válido
+ * (sem reexecutar o Builder nem desperdiçar portões verdes).
+ */
+async function runReviewerWithRetry({ invokeReviewer, parseOutput = parseReviewerOutput, onRetry }) {
+  let lastRun = null;
+  let lastReason = 'Erro desconhecido ao executar Reviewer.';
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const run = await invokeReviewer({ attempt, strictRetry: attempt === 2 });
+    lastRun = run;
+
+    if (run?.isQuotaError) {
+      return { ok: false, isQuotaError: true, attempts: attempt, reason: 'Cota esgotada.', lastRun: run };
+    }
+
+    if (run?.ok) {
+      const parsed = parseOutput(run.stdout);
+      if (parsed.ok) {
+        return {
+          ok: true,
+          isQuotaError: false,
+          attempts: attempt,
+          value: parsed.value,
+          lastRun: run,
+        };
+      }
+      lastReason = `Resposta inválida do Reviewer: ${parsed.reason}`;
+    } else {
+      lastReason = `Reviewer falhou (exit ${run?.exitCode ?? 'unknown'}).`;
+    }
+
+    if (attempt === 1 && typeof onRetry === 'function') {
+      await onRetry({ attempt, run, reason: lastReason });
+    }
+  }
+
+  return {
+    ok: false,
+    isQuotaError: false,
+    attempts: 2,
+    reason: lastReason,
+    lastRun,
+  };
+}
+
+/**
  * Faz parsing da saída JSON do Agente 1 (Scout) contendo propostas.
  * @param {string} rawOutput
  */
@@ -574,7 +928,7 @@ function parseScoutOutput(rawOutput) {
   return { ok: true, proposals: proposals.slice(0, 5) };
 }
 
-const TASK_LINE_RE = /^-\s+\[([ xX!])\]\s+\*\*(T\d+)\*\*:\s*(.+)$/;
+const TASK_LINE_RE = /^-\s+\[([ xX!])\]\s+\*\*(T\d+)(?:\s*[—-]\s*([^*]+?))?\*\*:?\s*(.+)$/;
 const PROPOSAL_LINE_RE = /^-\s+\[([ xX\-])\]\s+\*\*(P\d+)\*\*:\s*(.+)$/;
 
 function parseBacklogTasks(markdown) {
@@ -585,11 +939,14 @@ function parseBacklogTasks(markdown) {
     const match = line.match(TASK_LINE_RE);
     if (match) {
       const marker = match[1].toLowerCase();
+      const rawTitlePrefix = match[3] ? match[3].replace(/:\s*$/, '').trim() : null;
+      const body = match[4].trim();
       tasks.push({
         id: match[2],
         status: marker === ' ' ? 'pending' : marker === 'x' ? 'done' : 'blocked',
         marker: match[1],
-        description: match[3].trim(),
+        titlePrefix: rawTitlePrefix,
+        description: rawTitlePrefix ? `${rawTitlePrefix}: ${body}` : body,
         lineIndex: i,
         rawLine: line,
       });
@@ -627,8 +984,13 @@ function updateTaskStatus(markdown, taskId, newStatus, note) {
   for (let i = 0; i < lines.length; i += 1) {
     const match = lines[i].match(TASK_LINE_RE);
     if (match && match[2].toUpperCase() === String(taskId).toUpperCase()) {
-      const suffix = note && String(note).trim() ? ` _(nota: ${String(note).trim()})_` : '';
-      lines[i] = `- [${targetMarker}] **${match[2]}**: ${match[3].trim()}${suffix}`;
+      const cleanNote = note && String(note).replace(/\s+/g, ' ').trim();
+      const suffix = cleanNote ? ` _(nota: ${cleanNote})_` : '';
+      const rawTitlePrefix = match[3] ? match[3].replace(/:\s*$/, '').trim() : null;
+      const body = match[4].trim();
+      lines[i] = rawTitlePrefix
+        ? `- [${targetMarker}] **${match[2]} — ${rawTitlePrefix}:** ${body}${suffix}`
+        : `- [${targetMarker}] **${match[2]}**: ${body}${suffix}`;
       updated = true;
       break;
     }
@@ -648,7 +1010,13 @@ function addBacklogTask(markdown, description, options = {}) {
 
   const base = String(markdown ?? '');
   const taskId = getNextTaskId(base);
-  const newLine = `- [ ] **${taskId}**: ${text}`;
+  const titlePrefix =
+    typeof options.titlePrefix === 'string' && options.titlePrefix.trim()
+      ? options.titlePrefix.replace(/:\s*$/, '').trim()
+      : null;
+  const newLine = titlePrefix
+    ? `- [ ] **${taskId} — ${titlePrefix}:** ${text}`
+    : `- [ ] **${taskId}**: ${text}`;
   const position = options.position === 'top' ? 'top' : 'bottom';
   const lines = base.split(/\r?\n/);
 
@@ -867,8 +1235,213 @@ function appendCapability(capabilitiesMd, capabilityLine, dateIso) {
   return `${trimmed}\n${bullet}\n`;
 }
 
+/**
+ * Faz parsing de mensagens do Telegram distinguindo texto livre de comandos iniciados por "/".
+ * @param {string} rawText
+ */
+function parseTelegramCommand(rawText) {
+  const raw = String(rawText ?? '').trim();
+  if (!raw.startsWith('/')) {
+    return { isCommand: false, cmd: '', arg: '', raw };
+  }
+  const spaceIdx = raw.indexOf(' ');
+  const token = spaceIdx === -1 ? raw : raw.slice(0, spaceIdx);
+  const cmd = token.split('@')[0].toLowerCase();
+  const arg = spaceIdx === -1 ? '' : raw.slice(spaceIdx + 1).trim();
+  return { isCommand: true, cmd, arg, raw };
+}
+
+function createEmptyReleaseGate(branch = 'auto/improvements') {
+  return {
+    status: 'idle',
+    prNumber: null,
+    prUrl: null,
+    branch: String(branch || 'auto/improvements'),
+    tasks: [],
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+function normalizeReleaseGateState(raw, defaultBranch = 'auto/improvements') {
+  if (!raw || typeof raw !== 'object') {
+    return createEmptyReleaseGate(defaultBranch);
+  }
+  const status =
+    raw.status === 'awaiting_review' || raw.status === 'fixing' ? raw.status : 'idle';
+  const tasks = Array.isArray(raw.tasks)
+    ? raw.tasks
+        .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && t.id.trim())
+        .map((t) => ({
+          id: t.id.trim(),
+          sha: typeof t.sha === 'string' ? t.sha.trim() : '',
+          commitMessage: typeof t.commitMessage === 'string' ? t.commitMessage.trim() : '',
+          summary: typeof t.summary === 'string' ? t.summary.trim() : '',
+        }))
+    : [];
+  return {
+    status,
+    prNumber:
+      typeof raw.prNumber === 'number' && Number.isFinite(raw.prNumber) ? raw.prNumber : null,
+    prUrl: typeof raw.prUrl === 'string' && raw.prUrl.trim() ? raw.prUrl.trim() : null,
+    branch:
+      typeof raw.branch === 'string' && raw.branch.trim()
+        ? raw.branch.trim()
+        : String(defaultBranch || 'auto/improvements'),
+    tasks,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : null,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+  };
+}
+
+function recordTaskInReleaseGate(gate, taskEntry, nowIso = new Date().toISOString()) {
+  const base = normalizeReleaseGateState(gate);
+  const entry = {
+    id: String(taskEntry?.id ?? '').trim(),
+    sha: String(taskEntry?.sha ?? '').trim(),
+    commitMessage: normalizeCommitMessage(taskEntry?.commitMessage, taskEntry?.id),
+    summary: String(taskEntry?.summary ?? '').trim(),
+  };
+  const nextTasks = [...base.tasks.filter((t) => t.id.toUpperCase() !== entry.id.toUpperCase()), entry];
+  return {
+    ...base,
+    tasks: nextTasks,
+    createdAt: base.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function shouldTriggerReleaseGate(gate, options = {}) {
+  const current = normalizeReleaseGateState(gate);
+  const batchSize =
+    Number.isFinite(options.batchSize) && options.batchSize > 0
+      ? Math.floor(options.batchSize)
+      : 3;
+  const pendingBacklogCount = Number.isFinite(options.pendingBacklogCount)
+    ? Math.max(0, Math.floor(options.pendingBacklogCount))
+    : 0;
+
+  if (current.tasks.length === 0) {
+    return { trigger: false, reason: 'empty_batch' };
+  }
+  if (current.status === 'fixing') {
+    return { trigger: true, reason: 'revision_complete' };
+  }
+  if (current.tasks.length >= batchSize) {
+    return { trigger: true, reason: 'batch_full' };
+  }
+  if (pendingBacklogCount === 0) {
+    return { trigger: true, reason: 'backlog_empty' };
+  }
+  return { trigger: false, reason: 'collecting' };
+}
+
+function markReleaseGateAwaitingReview(
+  gate,
+  { prNumber, prUrl },
+  nowIso = new Date().toISOString()
+) {
+  const base = normalizeReleaseGateState(gate);
+  return {
+    ...base,
+    status: 'awaiting_review',
+    prNumber: Number.isFinite(prNumber) ? prNumber : base.prNumber,
+    prUrl: prUrl ? String(prUrl).trim() : base.prUrl,
+    createdAt: base.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function markReleaseGateFixing(gate, nowIso = new Date().toISOString()) {
+  const base = normalizeReleaseGateState(gate);
+  return {
+    ...base,
+    status: 'fixing',
+    updatedAt: nowIso,
+  };
+}
+
+function removeTaskFromReleaseGate(gate, taskId, nowIso = new Date().toISOString()) {
+  const base = normalizeReleaseGateState(gate);
+  const target = String(taskId ?? '').trim().toUpperCase();
+  const idx = base.tasks.findIndex((t) => t.id.toUpperCase() === target);
+  if (idx === -1) {
+    return {
+      ok: false,
+      removedTask: null,
+      gate: base,
+      reason: `Tarefa ${target || taskId} não encontrada no lote atual.`,
+    };
+  }
+  const removedTask = base.tasks[idx];
+  const nextTasks = base.tasks.filter((_, i) => i !== idx);
+  return {
+    ok: true,
+    removedTask,
+    gate: {
+      ...base,
+      tasks: nextTasks,
+      updatedAt: nowIso,
+    },
+  };
+}
+
+function buildReleasePrTitle(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  if (list.length === 0) {
+    return 'chore(auto): deliver autonomous batch';
+  }
+  if (list.length === 1) {
+    return normalizeCommitMessage(list[0].commitMessage, list[0].id);
+  }
+  const ids = list.map((t) => String(t.id ?? '').trim()).filter(Boolean);
+  const label = ids.length > 0 ? `${ids[0]}-${ids[ids.length - 1]}` : `${list.length}-tasks`;
+  return normalizeCommitMessage(`feat(app): deliver autonomous batch ${label}`, ids[0] || 'batch');
+}
+
+function buildReleasePrBody(gate) {
+  const current = normalizeReleaseGateState(gate);
+  const lines = [
+    '## Autonomous Batch Summary',
+    '',
+    `Branch: \`${current.branch}\` → \`main\``,
+    `Total tasks in batch: **${current.tasks.length}**`,
+    '',
+    '### Included Tasks',
+  ];
+
+  if (current.tasks.length === 0) {
+    lines.push('_No tasks remaining in this batch._');
+  } else {
+    for (const task of current.tasks) {
+      const shortSha = task.sha ? `\`${task.sha.slice(0, 7)}\`` : '`pending`';
+      lines.push(
+        `- **${task.id}** (${shortSha}) — \`${task.commitMessage}\`${task.summary ? `\n  ${task.summary}` : ''}`
+      );
+    }
+  }
+
+  lines.push(
+    '',
+    '### Verification & Testing',
+    '- Automated gates passed for every task (`pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, `pnpm test:integration`).',
+    '- Android APK published via `scripts/auto/build-and-publish.sh` (Firebase App Distribution / EAS).',
+    '- Install the latest test build and verify the listed changes before approving.',
+    '',
+    '### Telegram Review Commands',
+    '- `/aprovar_pr` — squash-merge into `main` and resume the loop',
+    '- `/aprovar_pr <notes>` — squash-merge and queue follow-up task at top of backlog',
+    '- `/revisar_pr <fix>` — keep PR open and run 1 targeted fix immediately',
+    '- `/reverter <Txx>` — revert a single task commit from this batch and refresh PR/APK'
+  );
+
+  return lines.join('\n');
+}
+
 module.exports = {
   PROTECTED_BRANCHES,
+  CONVENTIONAL_COMMIT_TYPES,
+  normalizeCommitMessage,
   chunkTelegramMessage,
   parseEnvContent,
   validateAutomationBranch,
@@ -876,8 +1449,13 @@ module.exports = {
   parseQuotaOutput,
   evaluateQuota,
   isQuotaErrorText,
+  REVIEWER_JSON_SCHEMA,
+  extractAllJsonObjects,
   extractJsonObject,
   parseReviewerOutput,
+  formatFailureSnippet,
+  extractGateFailureSummary,
+  runReviewerWithRetry,
   parseScoutOutput,
   parseBacklogTasks,
   getNextPendingTask,
@@ -890,4 +1468,14 @@ module.exports = {
   approveProposal,
   discardProposal,
   appendCapability,
+  parseTelegramCommand,
+  createEmptyReleaseGate,
+  normalizeReleaseGateState,
+  recordTaskInReleaseGate,
+  shouldTriggerReleaseGate,
+  markReleaseGateAwaitingReview,
+  markReleaseGateFixing,
+  removeTaskFromReleaseGate,
+  buildReleasePrTitle,
+  buildReleasePrBody,
 };

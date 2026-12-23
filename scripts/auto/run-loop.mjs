@@ -4,15 +4,29 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import {
+  REVIEWER_JSON_SCHEMA,
   appendCapability,
+  extractGateFailureSummary,
+  formatFailureSnippet,
   getNextPendingTask,
+  normalizeCommitMessage,
+  parseBacklogTasks,
   parseReviewerOutput,
+  recordTaskInReleaseGate,
+  runReviewerWithRetry,
+  shouldTriggerReleaseGate,
   updateTaskStatus,
   validateAutomationBranch,
 } from './auto-lib.js';
 import { loadAutoEnv, runAgyPrompt, withFileLock } from './agy-client.mjs';
 import { checkQuota } from './check-quota.mjs';
 import { sendTelegram } from './notify.mjs';
+import {
+  getBatchSize,
+  loadReleaseGate,
+  openOrUpdateReleaseGate,
+  saveReleaseGate,
+} from './release-gate.mjs';
 
 loadAutoEnv();
 
@@ -32,6 +46,19 @@ const PROTECTED_CONTROL_FILES = [
   'AUTONOMOUS_BACKLOG.md',
   'PROPOSALS.md',
   'docs/CAPABILITIES.md',
+];
+
+const IGNORED_GIT_EXCLUDES = [
+  'AUTONOMOUS_LOG.md',
+  'AUTONOMOUS_BUILD.log',
+  '.auto-build.log',
+  '.auto-loop.lock',
+  '.auto-build.lock',
+  '.auto-md.lock',
+  '.auto-loop.paused',
+  '.auto-loop-state.json',
+  '.auto-release-gate.json',
+  '.telegram-offset',
 ];
 
 function appendLog(message) {
@@ -64,7 +91,8 @@ function isWorktreeClean() {
 
 function revertWorktree() {
   execFileSync('git', ['reset', '--hard', 'HEAD'], { cwd: REPO_ROOT, stdio: 'pipe' });
-  execFileSync('git', ['clean', '-fd'], { cwd: REPO_ROOT, stdio: 'pipe' });
+  const excludeArgs = IGNORED_GIT_EXCLUDES.flatMap((name) => ['-e', name]);
+  execFileSync('git', ['clean', '-fd', ...excludeArgs], { cwd: REPO_ROOT, stdio: 'pipe' });
 }
 
 function restoreControlFiles() {
@@ -110,6 +138,12 @@ function runDeterministicGate() {
     ['pnpm', ['test:integration']],
   ];
 
+  // Garante que pnpm e workers do Jest usem sempre o mesmo binário Node (v22) que executa este loop
+  const gateEnv = {
+    ...process.env,
+    PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`,
+  };
+
   const failures = [];
   for (const [cmd, args] of commands) {
     appendLog(`[gate] executando ${cmd} ${args.join(' ')}`);
@@ -118,7 +152,7 @@ function runDeterministicGate() {
       encoding: 'utf8',
       timeout: 10 * 60 * 1000,
       maxBuffer: 10 * 1024 * 1024,
-      env: process.env,
+      env: gateEnv,
     });
     if (run.status !== 0) {
       const tail = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.slice(-3500);
@@ -130,18 +164,36 @@ function runDeterministicGate() {
   return { ok: failures.length === 0, errorOutput: failures.join('\n\n') };
 }
 
+const MAX_AGENTS_CHARS = 10_000;
+const MAX_DIFF_CHARS = 24_000;
+const MAX_NEW_FILE_CHARS = 8_000;
+const MAX_NEW_FILES_TOTAL_CHARS = 24_000;
+
 function collectDiffAndNewFiles() {
   const diff = runGit(['diff', '--no-color']);
   const untrackedRaw = runGit(['ls-files', '--others', '--exclude-standard']);
   const untrackedFiles = untrackedRaw ? untrackedRaw.split(/\r?\n/).filter(Boolean) : [];
   const newFilesContent = [];
+  let totalNewChars = 0;
 
   for (const rel of untrackedFiles.slice(0, 20)) {
+    if (totalNewChars >= MAX_NEW_FILES_TOTAL_CHARS) {
+      newFilesContent.push(`--- NEW FILE: ${rel} (omitido: limite agregado de contexto atingido) ---`);
+      continue;
+    }
     const abs = path.join(REPO_ROOT, rel);
     try {
       const stat = fs.statSync(abs);
       if (stat.isFile() && stat.size <= 32_000) {
-        newFilesContent.push(`--- NEW FILE: ${rel} ---\n${fs.readFileSync(abs, 'utf8')}`);
+        const remainingBudget = MAX_NEW_FILES_TOTAL_CHARS - totalNewChars;
+        const perFileLimit = Math.min(MAX_NEW_FILE_CHARS, remainingBudget);
+        const rawContent = fs.readFileSync(abs, 'utf8');
+        const content =
+          rawContent.length > perFileLimit
+            ? `${rawContent.slice(0, perFileLimit)}\n... [arquivo truncado]`
+            : rawContent;
+        newFilesContent.push(`--- NEW FILE: ${rel} ---\n${content}`);
+        totalNewChars += content.length;
       } else {
         newFilesContent.push(`--- NEW FILE: ${rel} (${stat.size} bytes, omitido) ---`);
       }
@@ -150,7 +202,8 @@ function collectDiffAndNewFiles() {
     }
   }
 
-  const trimmedDiff = diff.length > 40_000 ? `${diff.slice(0, 40_000)}\n... [diff truncado]` : diff;
+  const trimmedDiff =
+    diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n... [diff truncado]` : diff;
   return { diff: trimmedDiff, untrackedFiles, newFilesText: newFilesContent.join('\n\n') };
 }
 
@@ -181,14 +234,23 @@ function buildBuilderPrompt(task, repairContext = null) {
   return base.join('\n');
 }
 
-function buildReviewerPrompt(task, agentsMd, diffBundle) {
-  return [
+function buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry = false } = {}) {
+  const lines = [];
+  if (strictRetry) {
+    lines.push(
+      'ATENÇÃO: tentativa anterior não retornou JSON válido. NÃO chame nenhuma ferramenta, NÃO use markdown e responda IMEDIATAMENTE apenas com o objeto JSON puro.',
+      ''
+    );
+  }
+  lines.push(
     'Você é o Agente 3 (Reviewer independente, SOMENTE LEITURA) do repositório Busão RMR (`livebus`).',
+    'Os 4 portões determinísticos (`pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, `pnpm test:integration`) JÁ PASSARAM 100%.',
+    'NÃO chame nenhuma ferramenta — NÃO use run_command, read_file, etc., pois chamadas de ferramenta em modo headless abortam a execução sem gerar JSON.',
     'NÃO edite arquivos, NÃO rode comandos de terminal e NÃO faça commits.',
-    'Avalie se o diff abaixo implementa corretamente a tarefa respeitando `AGENTS.md`.',
+    'Avalie EXCLUSIVAMENTE com base no diff e arquivos fornecidos abaixo se a tarefa foi implementada corretamente respeitando `AGENTS.md`.',
     '',
     '=== REGRAS (AGENTS.md) ===',
-    agentsMd.slice(0, 12_000),
+    agentsMd.slice(0, MAX_AGENTS_CHARS),
     '',
     `=== TAREFA ${task.id} ===`,
     task.description,
@@ -199,15 +261,25 @@ function buildReviewerPrompt(task, agentsMd, diffBundle) {
     '=== NOVOS ARQUIVOS ===',
     diffBundle.newFilesText || '(nenhum novo arquivo)',
     '',
-    'RESPONDA EXCLUSIVAMENTE COM UM OBJETO JSON VÁLIDO (sem texto fora do JSON):',
+    '=== PADRÃO OBRIGATÓRIO PARA `commitMessage` (STRICT ENGLISH) ===',
+    '- Escreva `commitMessage` ESTRITAMENTE em INGLÊS no formato Conventional Commits: `<type>(<scope>): <subject>`.',
+    '- Tipos permitidos: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`, `build`, `ci`, `style`.',
+    '- Modo imperativo no presente (`add`, `fix`, `refactor`, `update`, `remove`, `prevent` — nunca `added`, `fixes`, `adding`).',
+    '- Primeira letra do `<subject>` em minúscula, máximo de 72 caracteres no cabeçalho, sem ponto final.',
+    '- Exemplos BONS: `feat(app): add global error boundary recovery screen`, `fix(routing): handle midnight wrap in RAPTOR`.',
+    '- Exemplos RUINS: `feat(ui): adiciona modal sobre.`, `Added error boundary`, `fixes: bug`.',
+    '- Já `summary` e `capabilityAdded` devem continuar em português.',
+    '',
+    'RESPONDA EXCLUSIVAMENTE COM UM OBJETO JSON VÁLIDO (sem texto fora do JSON, sem ```json``` e sem chamar ferramentas):',
     '{',
     '  "decision": "APPROVE" | "REQUEST_CHANGES",',
-    '  "commitMessage": "feat(escopo): descrição curta em Conventional Commits",',
+    '  "commitMessage": "feat(scope): short imperative English summary under 72 chars",',
     '  "summary": "resumo de 1 frase em português",',
-    '  "capabilityAdded": "1 linha curta para docs/CAPABILITIES.md ou null",',
+    '  "capabilityAdded": "1 linha curta em português para docs/CAPABILITIES.md ou null",',
     '  "issues": ["problema objetivo 1 se REQUEST_CHANGES"]',
-    '}',
-  ].join('\n');
+    '}'
+  );
+  return lines.join('\n');
 }
 
 async function handleTaskFailure(task, reason, state) {
@@ -233,7 +305,7 @@ async function handleTaskFailure(task, reason, state) {
     execFileSync('git', ['add', 'AUTONOMOUS_BACKLOG.md'], { cwd: REPO_ROOT, stdio: 'pipe' });
     execFileSync(
       'git',
-      ['commit', '-m', `chore(auto): mark ${task.id} blocked after ${MAX_FAILURES_PER_TASK} failures`],
+      ['commit', '-m', `chore(auto): mark ${task.id} as blocked after ${MAX_FAILURES_PER_TASK} failures`],
       { cwd: REPO_ROOT, stdio: 'pipe' }
     );
     await sendTelegram(
@@ -251,6 +323,14 @@ async function runLoop() {
 
   if (fs.existsSync(PAUSE_FILE)) {
     appendLog('[loop] Pausado via .auto-loop.paused. Nada a fazer.');
+    process.exit(0);
+  }
+
+  const initialGate = loadReleaseGate();
+  if (initialGate.status === 'awaiting_review') {
+    appendLog(
+      `[loop] Release Gate ativo: Aguardando aprovação do PR #${initialGate.prNumber ?? '?'}. Encerrando sem gastar cota.`
+    );
     process.exit(0);
   }
 
@@ -340,7 +420,11 @@ async function runLoop() {
     }
     gate = runDeterministicGate();
     if (!gate.ok) {
-      await handleTaskFailure(task, `Portão determinístico falhou após reparo:\n${gate.errorOutput.slice(0, 400)}`, state);
+      await handleTaskFailure(
+        task,
+        `Portão determinístico falhou após reparo:\n${extractGateFailureSummary(gate.errorOutput, 500)}`,
+        state
+      );
       process.exit(1);
     }
   }
@@ -354,27 +438,43 @@ async function runLoop() {
       process.exit(1);
     }
 
-    const reviewerRun = runAgyPrompt({
-      prompt: buildReviewerPrompt(task, agentsMd, diffBundle),
-      cwd: REPO_ROOT,
-      mode: 'readonly',
+    const reviewAttempt = await runReviewerWithRetry({
+      invokeReviewer: ({ strictRetry }) =>
+        runAgyPrompt({
+          prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
+          cwd: REPO_ROOT,
+          mode: 'readonly',
+          outputFormat: 'json',
+          jsonSchema: REVIEWER_JSON_SCHEMA,
+        }),
+      parseOutput: parseReviewerOutput,
+      onRetry: ({ run, reason }) => {
+        const snippet = formatFailureSnippet(run?.stdout, run?.stderr, 500);
+        appendLog(
+          `[loop] Reviewer tentativa 1 inválida em ${task.id} (exit=${run?.exitCode ?? 'unknown'}): ${reason} | ${snippet}. Executando 1 retry barato do Reviewer.`
+        );
+      },
     });
-    if (reviewerRun.isQuotaError) {
+
+    if (reviewAttempt.isQuotaError) {
       revertWorktree();
       appendLog(`[loop] Cota esgotada durante Reviewer em ${task.id}. Worktree revertido sem contar falha.`);
       process.exit(0);
     }
-    if (!reviewerRun.ok) {
-      await handleTaskFailure(task, `Reviewer falhou (exit ${reviewerRun.exitCode}).`, state);
+    if (!reviewAttempt.ok) {
+      const lastRun = reviewAttempt.lastRun;
+      const snippet = formatFailureSnippet(lastRun?.stdout, lastRun?.stderr, 500);
+      appendLog(
+        `[loop] Reviewer diagnóstico final em ${task.id} (tentativas=${reviewAttempt.attempts}, exit=${lastRun?.exitCode ?? 'unknown'}, cmd=${lastRun?.commandUsed ?? 'n/a'}): ${snippet}`
+      );
+      await handleTaskFailure(
+        task,
+        `${reviewAttempt.reason} (exit ${lastRun?.exitCode ?? 'unknown'})`,
+        state
+      );
       process.exit(1);
     }
-
-    const parsedReview = parseReviewerOutput(reviewerRun.stdout);
-    if (!parsedReview.ok) {
-      await handleTaskFailure(task, `Resposta inválida do Reviewer: ${parsedReview.reason}`, state);
-      process.exit(1);
-    }
-    review = parsedReview.value;
+    review = reviewAttempt.value;
 
     if (review.decision === 'APPROVE') {
       break;
@@ -405,7 +505,11 @@ async function runLoop() {
     }
     gate = runDeterministicGate();
     if (!gate.ok) {
-      await handleTaskFailure(task, `Portão falhou após ajustes do Reviewer:\n${gate.errorOutput.slice(0, 400)}`, state);
+      await handleTaskFailure(
+        task,
+        `Portão falhou após ajustes do Reviewer:\n${extractGateFailureSummary(gate.errorOutput, 500)}`,
+        state
+      );
       process.exit(1);
     }
   }
@@ -434,8 +538,9 @@ async function runLoop() {
   }
 
   execFileSync('git', ['add', '-A'], { cwd: REPO_ROOT, stdio: 'pipe' });
-  const commitMsg = review.commitMessage || `feat(auto): complete ${task.id}`;
+  const commitMsg = normalizeCommitMessage(review.commitMessage, task.id);
   execFileSync('git', ['commit', '-m', commitMsg], { cwd: REPO_ROOT, stdio: 'pipe' });
+  const commitSha = runGit(['rev-parse', 'HEAD']);
 
   delete state.attemptsByTask[task.id];
   state.lastRunAt = new Date().toISOString();
@@ -443,9 +548,42 @@ async function runLoop() {
   state.lastResult = 'approved';
   saveState(state);
 
-  appendLog(`[ok] ${task.id} concluída e commitada: ${commitMsg}`);
+  appendLog(`[ok] ${task.id} concluída e commitada (${commitSha.slice(0, 7)}): ${commitMsg}`);
+
+  const updatedGate = saveReleaseGate(
+    recordTaskInReleaseGate(loadReleaseGate(), {
+      id: task.id,
+      sha: commitSha,
+      commitMessage: commitMsg,
+      summary: review.summary || task.description,
+    })
+  );
+
+  const remainingPending = fs.existsSync(BACKLOG_FILE)
+    ? parseBacklogTasks(fs.readFileSync(BACKLOG_FILE, 'utf8')).filter((t) => t.status === 'pending').length
+    : 0;
+  const batchSize = getBatchSize();
+  const triggerDecision = shouldTriggerReleaseGate(updatedGate, {
+    batchSize,
+    pendingBacklogCount: remainingPending,
+  });
+
+  if (triggerDecision.trigger) {
+    appendLog(
+      `[loop] Release Gate disparado (${triggerDecision.reason}): lote=${updatedGate.tasks.length}/${batchSize}, pendentes=${remainingPending}.`
+    );
+    const gateResult = await openOrUpdateReleaseGate();
+    if (!gateResult.ok) {
+      appendLog(`[loop] Aviso ao abrir/atualizar Release Gate: ${gateResult.reason}`);
+      await sendTelegram(
+        `[Busão RMR] ${task.id} commitada (${commitMsg}), mas falha no Release Gate: ${gateResult.reason}`
+      );
+    }
+    return;
+  }
+
   await sendTelegram(
-    `[Busão RMR] ${task.id} concluída!\nCommit: ${commitMsg}\nResumo: ${review.summary || task.description}${review.capabilityAdded ? `\nCapacidade adicionada: ${review.capabilityAdded}` : ''}`
+    `[Busão RMR] ${task.id} concluída! (Lote atual: ${updatedGate.tasks.length}/${batchSize})\nCommit: ${commitMsg}\nResumo: ${review.summary || task.description}${review.capabilityAdded ? `\nCapacidade adicionada: ${review.capabilityAdded}` : ''}`
   );
 }
 

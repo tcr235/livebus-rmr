@@ -12,6 +12,7 @@ export interface AgyCapabilities {
   hasModelFlag: boolean;
   hasEffortFlag: boolean;
   hasOutputFormatFlag: boolean;
+  hasJsonSchemaFlag: boolean;
   hasUsageSubcommand: boolean;
   hasJsonFlag: boolean;
 }
@@ -72,9 +73,41 @@ export interface BacklogTask {
   id: string;
   status: 'pending' | 'done' | 'blocked';
   marker: string;
+  titlePrefix?: string | null;
   description: string;
   lineIndex: number;
   rawLine: string;
+}
+
+export interface ReleaseGateTask {
+  id: string;
+  sha: string;
+  commitMessage: string;
+  summary: string;
+}
+
+export type ReleaseGateStatus = 'idle' | 'awaiting_review' | 'fixing';
+
+export interface ReleaseGateState {
+  status: ReleaseGateStatus;
+  prNumber: number | null;
+  prUrl: string | null;
+  branch: string;
+  tasks: ReleaseGateTask[];
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ReleaseGateTriggerResult {
+  trigger: boolean;
+  reason: 'revision_complete' | 'batch_full' | 'backlog_empty' | 'empty_batch' | 'collecting';
+}
+
+export interface ParsedTelegramCommand {
+  isCommand: boolean;
+  cmd: string;
+  arg: string;
+  raw: string;
 }
 
 export interface ProposalItem {
@@ -86,7 +119,28 @@ export interface ProposalItem {
   rawLine: string;
 }
 
+export interface AgyRunResult {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  isQuotaError?: boolean;
+  commandUsed?: string | null;
+}
+
+export interface ReviewerRetryResult {
+  ok: boolean;
+  isQuotaError: boolean;
+  attempts: number;
+  value?: ReviewerDecision;
+  reason?: string;
+  lastRun: AgyRunResult | null;
+}
+
 export const PROTECTED_BRANCHES: Set<string>;
+export const CONVENTIONAL_COMMIT_TYPES: readonly string[];
+export const REVIEWER_JSON_SCHEMA: Record<string, unknown>;
+export function normalizeCommitMessage(rawMsg: string, fallbackTaskId?: string): string;
 export function chunkTelegramMessage(text: string, maxLen?: number): string[];
 export function parseEnvContent(content: string): Record<string, string>;
 export function validateAutomationBranch(
@@ -100,8 +154,19 @@ export function evaluateQuota(
   thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
 ): QuotaEvaluation;
 export function isQuotaErrorText(text: string): boolean;
-export function extractJsonObject(rawOutput: string): Record<string, unknown> | null;
+export function extractAllJsonObjects(rawOutput: string): Record<string, unknown>[];
+export function extractJsonObject(
+  rawOutput: string,
+  predicate?: (obj: Record<string, unknown>) => boolean
+): Record<string, unknown> | null;
 export function parseReviewerOutput(rawOutput: string): ReviewerParseResult;
+export function formatFailureSnippet(stdout: string, stderr: string, maxChars?: number): string;
+export function extractGateFailureSummary(errorOutput: string, maxChars?: number): string;
+export function runReviewerWithRetry(options: {
+  invokeReviewer: (ctx: { attempt: number; strictRetry: boolean }) => Promise<AgyRunResult> | AgyRunResult;
+  parseOutput?: (rawOutput: string) => ReviewerParseResult;
+  onRetry?: (ctx: { attempt: number; run: AgyRunResult; reason: string }) => Promise<void> | void;
+}): Promise<ReviewerRetryResult>;
 export function parseScoutOutput(rawOutput: string): ScoutParseResult;
 export function parseBacklogTasks(markdown: string): BacklogTask[];
 export function getNextPendingTask(markdown: string): BacklogTask | null;
@@ -115,7 +180,7 @@ export function updateTaskStatus(
 export function addBacklogTask(
   markdown: string,
   description: string,
-  options?: { position?: 'top' | 'bottom' }
+  options?: { position?: 'top' | 'bottom'; titlePrefix?: string | null }
 ): { ok: boolean; taskId: string | null; markdown: string; reason?: string };
 export function parseProposals(markdown: string): ProposalItem[];
 export function getNextProposalId(markdown: string): string;
@@ -148,3 +213,34 @@ export function appendCapability(
   capabilityLine: string | null | undefined,
   dateIso?: string
 ): string;
+export function parseTelegramCommand(rawText: string): ParsedTelegramCommand;
+export function createEmptyReleaseGate(branch?: string): ReleaseGateState;
+export function normalizeReleaseGateState(
+  raw: unknown,
+  defaultBranch?: string
+): ReleaseGateState;
+export function recordTaskInReleaseGate(
+  gate: ReleaseGateState,
+  taskEntry: ReleaseGateTask,
+  nowIso?: string
+): ReleaseGateState;
+export function shouldTriggerReleaseGate(
+  gate: ReleaseGateState,
+  options?: { batchSize?: number; pendingBacklogCount?: number }
+): ReleaseGateTriggerResult;
+export function markReleaseGateAwaitingReview(
+  gate: ReleaseGateState,
+  prInfo: { prNumber: number | null; prUrl: string | null },
+  nowIso?: string
+): ReleaseGateState;
+export function markReleaseGateFixing(
+  gate: ReleaseGateState,
+  nowIso?: string
+): ReleaseGateState;
+export function removeTaskFromReleaseGate(
+  gate: ReleaseGateState,
+  taskId: string,
+  nowIso?: string
+): { ok: boolean; removedTask: ReleaseGateTask | null; gate: ReleaseGateState; reason?: string };
+export function buildReleasePrTitle(tasks: ReleaseGateTask[]): string;
+export function buildReleasePrBody(gate: ReleaseGateState): string;

@@ -40,9 +40,12 @@ assets/db/rmr-transit.db
 
 # Automação local v2 (estado transitório, locks e logs)
 AUTONOMOUS_LOG.md
+AUTONOMOUS_BUILD.log
+.auto-build.log
 .auto-loop.lock
 .auto-build.lock
 .auto-md.lock
 .auto-loop.paused
 .auto-loop-state.json
+.auto-release-gate.json
 .telegram-offset

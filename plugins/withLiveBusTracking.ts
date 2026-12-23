@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   type ConfigPlugin,
   withAndroidManifest,
+  withDangerousMod,
   withMainActivity,
   withMainApplication,
 } from 'expo/config-plugins';
@@ -59,13 +62,11 @@ const withLiveBusTracking: ConfigPlugin = (config) => {
     if (!contents.includes('LiveBusTrackingModule')) {
       contents = contents.replace(
         'import android.os.Build',
-        'import android.content.res.Configuration\nimport android.os.Build\nimport com.busaormr.app.livetracking.LiveBusTrackingModule'
+        'import android.content.res.Configuration\nimport android.os.Build\nimport com.livebusrmr.app.livetracking.LiveBusTrackingModule'
       );
-      contents = contents.replace(
-        /super\.invokeDefaultOnBackPressed\(\)\s*\n\s*\}/,
-        `super.invokeDefaultOnBackPressed()
-  }
-
+      const lastBraceIdx = contents.lastIndexOf('}');
+      if (lastBraceIdx !== -1) {
+        const hooks = `
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
     LiveBusTrackingModule.onUserLeaveHint(this)
@@ -77,19 +78,48 @@ const withLiveBusTracking: ConfigPlugin = (config) => {
   ) {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     LiveBusTrackingModule.emitPipModeChanged(isInPictureInPictureMode)
-  }`
-      );
+  }
+`;
+        contents = `${contents.slice(0, lastBraceIdx)}${hooks}${contents.slice(lastBraceIdx)}`;
+      }
       mod.modResults.contents = contents;
     }
     return mod;
   });
+
+  next = withDangerousMod(next, [
+    'android',
+    async (mod) => {
+      const sourceDir = path.join(mod.modRequest.projectRoot, 'plugins', 'livetracking');
+      const targetDir = path.join(
+        mod.modRequest.platformProjectRoot,
+        'app',
+        'src',
+        'main',
+        'java',
+        'com',
+        'livebusrmr',
+        'app',
+        'livetracking'
+      );
+      if (fs.existsSync(sourceDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+        for (const fileName of fs.readdirSync(sourceDir)) {
+          if (fileName.endsWith('.kt')) {
+            fs.copyFileSync(path.join(sourceDir, fileName), path.join(targetDir, fileName));
+          }
+        }
+      }
+      return mod;
+    },
+  ]);
 
   next = withMainApplication(next, (mod) => {
     let contents = mod.modResults.contents;
     if (!contents.includes('LiveBusTrackingPackage')) {
       contents = contents.replace(
         'import com.facebook.react.PackageList',
-        'import com.busaormr.app.livetracking.LiveBusTrackingPackage\nimport com.facebook.react.PackageList'
+        'import com.livebusrmr.app.livetracking.LiveBusTrackingPackage\nimport com.facebook.react.PackageList'
       );
       contents = contents.replace(
         /PackageList\(this\)\.packages\.apply\s*\{/,
