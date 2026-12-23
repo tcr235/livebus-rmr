@@ -130,6 +130,11 @@ Este documento registra decisões arquiteturais e trade-offs tomados de forma pr
   - **Compatibilidade com `scripts/auto/build-and-publish.sh`:** o script local executa Gradle com `-Pandroid.enableMinifyInReleaseBuilds=false` por padrão; por isso `hardenGradleProperties` impõe o invariante `shrinkResources = enableMinify && rawShrink` e `hardenAppBuildGradle` envolve `shrinkResources` em `(enableMinifyInReleaseBuilds && enableShrinkResources.toBoolean())`, evitando falhas do AGP.
   - **Símbolos nativos e ProGuard gerenciado:** injeta `ndk { debugSymbolLevel = 'SYMBOL_TABLE' }` no bloco `release` para relatórios de crash de `.aab` e mantém um bloco delimitado em `proguard-rules.pro` com keep rules para `com.livebusrmr.app.livetracking.**`, `org.maplibre.**`, `expo.modules.sqlite.**`, `-dontwarn android.app.Notification$ProgressStyle` e remoção apenas de `Log.v`/`Log.d` (preservando `Log.w`/`Log.e`).
 
+## 15. Auditoria de Modularidade — Decomposição de `raptor.ts` e `MainMapScreen.tsx` (T05)
+- **`src/domain/routing/raptor.ts` (1.226 → 93 linhas):** mantido como ponto de entrada público (`planTransitRoutes`, `DEPARTURE_LOOKAHEAD_SECONDS`, `PROGRESSIVE_WALK_RADII_METERS`), delegando para 6 módulos coesos (`<= 250` linhas cada): `itineraryBuilder.ts` (constantes, recorte de geometria e builders compartilhados de pernas/itinerário), `patternTimetable.ts` (avaliação de horários com cache em memória, materialização e carga de shapes vencedores), `patternPlanner.ts` (união multi-faixa e fallback de próximo turno), `legacyRaptorTransfers.ts`, `legacyRaptorMaterialize.ts` e `legacyRaptor.ts`. A extração eliminou duplicação na montagem de `WalkLeg`/`BusLeg`/`PlannedItinerary` entre o motor por padrões e o RAPTOR legado.
+- **`src/components/MainMapScreen.tsx` (1.183 → 244 linhas):** decomposto em hooks e composição sob `src/components/mainMap/` (`haptics.ts`, `useMainMapProviders.ts`, `useMainMapBootstrap.ts`, `useStopSheetState.ts`, `useLiveFocusTracking.ts`, `useAndroidBackNavigation.ts`, `useMainMapActions.ts` e `MainMapOverlays.tsx`), preservando comportamento, ordem de prioridade do `BackHandler` Android, assinatura de `MainMapScreenProps` e todos os `testID`s existentes.
+
+
 
 
 
