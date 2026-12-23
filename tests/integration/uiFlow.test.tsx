@@ -24,6 +24,11 @@ import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
+import {
+  ONBOARDING_COMPLETED_PREF_KEY,
+  ONBOARDING_COMPLETED_VALUE,
+  useOnboardingStore,
+} from '@/store/onboardingStore';
 import { useRoutePlannerStore } from '@/store/routePlannerStore';
 
 import { ingestGtfsZipToSqlite } from '../../scripts/gtfs-ingest-lib';
@@ -123,8 +128,13 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     useFocusTrackingStore.getState().stopTracking();
     useRoutePlannerStore.getState().reset();
     useMicromobilityStore.getState().reset();
+    useOnboardingStore.getState().reset();
     await userExecutor.execAsync(
       'DELETE FROM user_favorite_stops; DELETE FROM user_favorite_routes; DELETE FROM user_preferences;'
+    );
+    await favoritesRepo.setPreference(
+      ONBOARDING_COMPLETED_PREF_KEY,
+      ONBOARDING_COMPLETED_VALUE
     );
   });
 
@@ -1029,6 +1039,151 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(handled).toBe(true);
       await waitFor(() => {
         expect(screen.queryByTestId('about-legal-modal')).toBeNull();
+      });
+    } finally {
+      backSpy.mockRestore();
+    }
+  });
+
+  it('exibe onboarding de 2 passos no primeiro uso, persiste conclusão em rmr-user.db e não reaparece ao reabrir', async () => {
+    await userExecutor.runAsync('DELETE FROM user_preferences WHERE key = ?', [
+      ONBOARDING_COMPLETED_PREF_KEY,
+    ]);
+    useOnboardingStore.getState().reset();
+
+    const firstRender = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <MainMapScreen
+          transitRepo={transitRepo}
+          favoritesRepo={favoritesRepo}
+          liveTrackingBridge={noopLiveBridge}
+          scooterProvider={disabledScooterProvider}
+          nowProvider={fixedNow}
+        />
+      </SafeAreaProvider>
+    );
+
+    await waitFor(() => {
+      expect(firstRender.queryByTestId('db-loading-overlay')).toBeNull();
+    });
+
+    expect(await firstRender.findByTestId('onboarding-modal')).toBeTruthy();
+    expect(firstRender.getByTestId('onboarding-step-indicator')).toHaveTextContent(
+      'Passo 1 de 2'
+    );
+    expect(firstRender.getByTestId('onboarding-step-title')).toHaveTextContent(
+      'Horários oficiais offline'
+    );
+
+    await fireEvent.press(firstRender.getByTestId('onboarding-next-button'));
+    expect(firstRender.getByTestId('onboarding-step-indicator')).toHaveTextContent(
+      'Passo 2 de 2'
+    );
+    expect(
+      firstRender.getByTestId('onboarding-highlight-smart-traffic-estimate')
+    ).toHaveTextContent(/Estimado/);
+    expect(
+      firstRender.getByTestId('onboarding-highlight-live-widget-pip')
+    ).toHaveTextContent(/Picture-in-Picture/);
+
+    await fireEvent.press(firstRender.getByTestId('onboarding-back-button'));
+    expect(firstRender.getByTestId('onboarding-step-indicator')).toHaveTextContent(
+      'Passo 1 de 2'
+    );
+
+    await fireEvent.press(firstRender.getByTestId('onboarding-next-button'));
+    await fireEvent.press(firstRender.getByTestId('onboarding-finish-button'));
+
+    await waitFor(async () => {
+      expect(firstRender.queryByTestId('onboarding-modal')).toBeNull();
+      expect(
+        await favoritesRepo.getPreference(ONBOARDING_COMPLETED_PREF_KEY)
+      ).toBe(ONBOARDING_COMPLETED_VALUE);
+    });
+
+    await firstRender.unmount();
+
+    // Simula reabertura do app mantendo o banco user.db intacto
+    useMapStore.getState().reset();
+    useFavoritesStore.getState().reset();
+    useOnboardingStore.getState().reset();
+
+    const secondRender = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <MainMapScreen
+          transitRepo={transitRepo}
+          favoritesRepo={favoritesRepo}
+          liveTrackingBridge={noopLiveBridge}
+          scooterProvider={disabledScooterProvider}
+          nowProvider={fixedNow}
+        />
+      </SafeAreaProvider>
+    );
+
+    await waitFor(() => {
+      expect(secondRender.queryByTestId('db-loading-overlay')).toBeNull();
+      expect(useOnboardingStore.getState().hydrated).toBe(true);
+    });
+
+    expect(secondRender.queryByTestId('onboarding-modal')).toBeNull();
+  });
+
+  it('permite voltar do passo 2 para o 1 via BackHandler e concluir ao tocar em Pular', async () => {
+    await userExecutor.runAsync('DELETE FROM user_preferences WHERE key = ?', [
+      ONBOARDING_COMPLETED_PREF_KEY,
+    ]);
+    useOnboardingStore.getState().reset();
+
+    const backHandlers: (() => boolean | null | undefined)[] = [];
+    const backSpy = jest
+      .spyOn(BackHandler, 'addEventListener')
+      .mockImplementation((event, cb) => {
+        if (event === 'hardwareBackPress') {
+          backHandlers.push(() => cb({} as never));
+        }
+        return { remove: jest.fn() };
+      });
+
+    try {
+      const screen = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <MainMapScreen
+            transitRepo={transitRepo}
+            favoritesRepo={favoritesRepo}
+            liveTrackingBridge={noopLiveBridge}
+            scooterProvider={disabledScooterProvider}
+            nowProvider={fixedNow}
+          />
+        </SafeAreaProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+      });
+
+      expect(await screen.findByTestId('onboarding-modal')).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('onboarding-next-button'));
+      expect(screen.getByTestId('onboarding-step-indicator')).toHaveTextContent(
+        'Passo 2 de 2'
+      );
+
+      const latestBack = backHandlers[backHandlers.length - 1]!;
+      let handled: boolean | null | undefined = false;
+      await act(async () => {
+        handled = latestBack();
+      });
+      expect(handled).toBe(true);
+      expect(screen.getByTestId('onboarding-modal')).toBeTruthy();
+      expect(screen.getByTestId('onboarding-step-indicator')).toHaveTextContent(
+        'Passo 1 de 2'
+      );
+
+      await fireEvent.press(screen.getByTestId('onboarding-skip-button'));
+      await waitFor(async () => {
+        expect(screen.queryByTestId('onboarding-modal')).toBeNull();
+        expect(
+          await favoritesRepo.getPreference(ONBOARDING_COMPLETED_PREF_KEY)
+        ).toBe(ONBOARDING_COMPLETED_VALUE);
       });
     } finally {
       backSpy.mockRestore();

@@ -43,6 +43,7 @@ import { useFavoritesStore } from '@/store/favoritesStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
+import { useOnboardingStore } from '@/store/onboardingStore';
 import { useRoutePlannerStore } from '@/store/routePlannerStore';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
@@ -54,6 +55,7 @@ import { FocusHud } from './FocusHud';
 import { LiveTrackingPipView } from './LiveTrackingPipView';
 import { MapCanvas } from './MapCanvas';
 import { MapLayersPanel } from './MapLayersPanel';
+import { OnboardingModal } from './OnboardingModal';
 import { QuickActions } from './QuickActions';
 import { RouteDirectionBanner } from './RouteDirectionBanner';
 import { RoutePlannerOverlay } from './RoutePlannerOverlay';
@@ -211,6 +213,15 @@ export function MainMapScreen({
   } = useMicromobilityStore();
 
   const {
+    isVisible: isOnboardingVisible,
+    currentStep: onboardingStep,
+    loadOnboardingStatus,
+    nextStep: nextOnboardingStep,
+    previousStep: previousOnboardingStep,
+    completeOnboarding,
+  } = useOnboardingStore();
+
+  const {
     isOpen: isPlannerOpen,
     pickingField,
     selectedItinerary,
@@ -260,10 +271,12 @@ export function MainMapScreen({
     const bootstrap = async () => {
       try {
         setScooterConfigured(scooterProvider.isConfigured());
+        await favoritesRepo.initUserSchema();
         await Promise.all([
           loadStops(transitRepo),
           loadFavorites(favoritesRepo),
           loadLayerPreferences(favoritesRepo),
+          loadOnboardingStatus(favoritesRepo),
         ]);
         if (!active) return;
         const currentLayers = useMicromobilityStore.getState().layers;
@@ -288,6 +301,7 @@ export function MainMapScreen({
     favoritesRepo,
     loadFavorites,
     loadLayerPreferences,
+    loadOnboardingStatus,
     loadStops,
     refreshBikeStations,
     refreshScooters,
@@ -602,6 +616,14 @@ export function MainMapScreen({
   // Botão Voltar nativo no Android respeitando pilha de sobreposições
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isDbReady && isOnboardingVisible) {
+        if (onboardingStep === 1) {
+          previousOnboardingStep();
+        } else {
+          void completeOnboarding(favoritesRepo);
+        }
+        return true;
+      }
       if (isAboutOpen) {
         setAboutOpen(false);
         return true;
@@ -655,13 +677,19 @@ export function MainMapScreen({
     clearRoutePreview,
     clearSelectedStop,
     closePlanner,
+    completeOnboarding,
+    favoritesRepo,
     handleCloseSearch,
     isAboutOpen,
+    isDbReady,
     isFavoritesOpen,
     isLayersPanelOpen,
+    isOnboardingVisible,
     isPlannerOpen,
     isSearchOpen,
+    onboardingStep,
     pickingField,
+    previousOnboardingStep,
     routePreview,
     selectBikeStation,
     selectItinerary,
@@ -1057,6 +1085,15 @@ export function MainMapScreen({
       <AboutLegalModal
         visible={isAboutOpen}
         onClose={() => setAboutOpen(false)}
+      />
+
+      <OnboardingModal
+        visible={isDbReady && isOnboardingVisible}
+        currentStep={onboardingStep}
+        onNext={nextOnboardingStep}
+        onBack={previousOnboardingStep}
+        onSkip={() => void completeOnboarding(favoritesRepo)}
+        onFinish={() => void completeOnboarding(favoritesRepo)}
       />
 
       <MapLayersPanel

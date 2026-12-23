@@ -116,6 +116,12 @@ Este documento registra decisões arquiteturais e trade-offs tomados de forma pr
   - **Puck do ônibus em movimento (`BusFocusMarker`):** halo pulsante suave (Reanimated), badge compacta com código da linha em `tabular-nums` acima do puck, ícone `Bus` sempre na vertical (`0°`) e ponteiro direcional separado na borda girando suavemente conforme o `bearing` normalizado (`0..360°`), mantendo `<GeoJSONSource id="focus-buses-source">` como âncora compatível com testes RNTL.
   - **Polimento UI:** `elevation.card` / `floating` / `hud`, fonte mínima `12sp` corrigida nos badges de categoria de `RouteResultsSheet`, dot indicador de camada ativa no `QuickActions`, fundos soft por categoria no `MapLayersPanel` e barra de progresso de aproximação dentro do `FocusHud`.
 
+## 13. Onboarding de Primeiro Uso (2 Passos Persistidos em `rmr-user.db`)
+- **Persistência em `user_preferences` (`onboarding_completed_v1 = 'true'`):** reutiliza a tabela de preferências já existente em `rmr-user.db` (`FavoritesRepository`), sem alterar `rmr-transit.db` nem criar migrações adicionais.
+- **Visibilidade protegida por hidratação:** `useOnboardingStore` inicia com `hydrated: false` e `isVisible: false`, e `<OnboardingModal>` só é exibido quando `isDbReady && isOnboardingVisible`. Isso evita qualquer flash da introdução para usuários recorrentes e garante falha segura (fail-open sem bloquear o mapa) caso o SQLite retorne erro ao ler ou gravar a preferência.
+- **Prioridade no `BackHandler` Android:** enquanto o onboarding está aberto, o botão Voltar nativo tem prioridade máxima na pilha de sobreposições: no passo 2 retorna ao passo 1; no passo 1 conclui/dispensa a introdução persistindo a conclusão.
+- **Compatibilidade com E2E Maestro:** os fluxos `01..05` ganharam `tapOn` opcional em `onboarding-skip-button` após `clearState: true`, e o novo fluxo `06-first-use-onboarding.yaml` valida o percurso completo dos 2 passos até a tela do mapa.
+
 
 
 

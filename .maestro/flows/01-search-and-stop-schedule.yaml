@@ -5,6 +5,9 @@ appId: com.busaormr.app
 - tapOn:
     text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
     optional: true
+- tapOn:
+    id: "onboarding-skip-button"
+    optional: true
 - extendedWaitUntil:
     visible:
       id: "search-input"

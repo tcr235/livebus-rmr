@@ -9,7 +9,7 @@ Legenda:
 
 - [x] **T01**: Error Boundary global em `src/app/_layout.tsx` com tela de recuperação limpa (tokens de `src/theme/tokens.ts`, sem emojis, botão de tentar novamente) + testes RNTL.
 - [x] **T02**: Tela/modal "Sobre, Fontes de Dados e Aviso Legal" (aviso de app independente sem vínculo com Governo de PE/Grande Recife, link `granderecife.pe.gov.br`, atribuições ODbL do OpenStreetMap, OpenFreeMap, CityBikes/Bike PE e exibição de `extra.dbVersion`) + testes RNTL.
-- [ ] **T03**: Onboarding curto de 2 passos no primeiro uso (persistido em `rmr-user.db`) explicando horários oficiais offline + estimativa inteligente com trânsito e Modo Foco/Widget + testes RNTL.
+- [x] **T03**: Onboarding curto de 2 passos no primeiro uso (persistido em `rmr-user.db`) explicando horários oficiais offline + estimativa inteligente com trânsito e Modo Foco/Widget + testes RNTL.
 - [ ] **T04**: Perfil `production` em `eas.json` gerando `.aab` e hardening de build Android sem quebrar o perfil `preview` (APK).
 - [ ] **T05**: Auditoria de modularidade: refatorar os 2 maiores arquivos acima de 250 linhas em `src/domain/` ou `src/components/` (`src/domain/routing/raptor.ts` e `src/components/MainMapScreen.tsx`) preservando comportamento e `testID`s.
 - [ ] **T06**: Testes de estresse e casos de borda do RAPTOR (origem=destino, virada de meia-noite `23:50` -> `00:20`, integração TI + temporal VEM, `maxWalkKm = null` preservando rotas curtas e benchmark `< 500ms` no `rmr-transit.db`).

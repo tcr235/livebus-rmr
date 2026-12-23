@@ -1,0 +1,29 @@
+appId: com.busaormr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "onboarding-modal"
+    timeout: 45000
+- assertVisible:
+    id: "onboarding-step-indicator"
+    text: "Passo 1 de 2"
+- tapOn:
+    id: "onboarding-next-button"
+- extendedWaitUntil:
+    visible:
+      id: "onboarding-step-indicator"
+      text: "Passo 2 de 2"
+    timeout: 5000
+- tapOn:
+    id: "onboarding-finish-button"
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 15000
+- assertNotVisible:
+    id: "onboarding-modal"
