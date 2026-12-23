@@ -36,3 +36,4 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 - Perfis EAS (`development`, `preview` APK, `production` AAB) e suporte a Gradle local.
 
 ## Evolução Recente
+- 2026-12-23: Error boundary global com tela de recuperação acessível (tema claro e escuro) e botão 'Tentar novamente' que remonta a navegação
