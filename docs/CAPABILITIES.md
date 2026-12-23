@@ -37,3 +37,4 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 
 ## Evolução Recente
 - 2026-12-23: Error boundary global com tela de recuperação acessível (tema claro e escuro) e botão 'Tentar novamente' que remonta a navegação
+- 2026-12-23: Modal 'Sobre, Fontes de Dados e Aviso Legal' acessível pelo QuickActions, com aviso de app independente, link granderecife.pe.gov.br, atribuições OSM (ODbL), OpenFreeMap e CityBikes / Bike PE, e exibição de versão do app e extra.dbVersion.

@@ -47,6 +47,7 @@ import { useRoutePlannerStore } from '@/store/routePlannerStore';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
+import { AboutLegalModal } from './AboutLegalModal';
 import { BikeStationSheet } from './BikeStationSheet';
 import { FavoritesPanel } from './FavoritesPanel';
 import { FocusHud } from './FocusHud';
@@ -226,6 +227,7 @@ export function MainMapScreen({
   const [favoriteStopsList, setFavoriteStopsList] = useState<Stop[]>([]);
   const [sheetLoading, setSheetLoading] = useState(false);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [isAboutOpen, setAboutOpen] = useState(false);
   const [mapCenter, setMapCenter] = useState<{ lat: number; lon: number }>({
     lat: RMR_DEFAULT_CENTER.lat,
     lon: RMR_DEFAULT_CENTER.lon,
@@ -600,6 +602,10 @@ export function MainMapScreen({
   // Botão Voltar nativo no Android respeitando pilha de sobreposições
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isAboutOpen) {
+        setAboutOpen(false);
+        return true;
+      }
       if (isSearchOpen) {
         handleCloseSearch();
         return true;
@@ -650,6 +656,7 @@ export function MainMapScreen({
     clearSelectedStop,
     closePlanner,
     handleCloseSearch,
+    isAboutOpen,
     isFavoritesOpen,
     isLayersPanelOpen,
     isPlannerOpen,
@@ -1037,8 +1044,20 @@ export function MainMapScreen({
             setFavoritesOpen(false);
             setLayersPanelOpen(!isLayersPanelOpen);
           }}
+          onOpenAbout={() => {
+            triggerLightHaptic();
+            setSearchOpen(false);
+            setFavoritesOpen(false);
+            setLayersPanelOpen(false);
+            setAboutOpen(true);
+          }}
         />
       ) : null}
+
+      <AboutLegalModal
+        visible={isAboutOpen}
+        onClose={() => setAboutOpen(false)}
+      />
 
       <MapLayersPanel
         visible={isLayersPanelOpen && !isPlannerOpen}

@@ -969,4 +969,69 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
     expect(sheet.getByTestId('bonus-bike-routes-section')).toBeTruthy();
     expect(sheet.getByTestId('category-badge-multimodal_bike')).toBeTruthy();
   });
+
+  it('abre modal Sobre, Fontes de Dados e Aviso Legal via QuickActions e fecha pelo botão e BackHandler', async () => {
+    const backHandlers: (() => boolean | null | undefined)[] = [];
+    const backSpy = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((event, cb) => {
+      if (event === 'hardwareBackPress') {
+        backHandlers.push(() => cb({} as never));
+      }
+      return { remove: jest.fn() };
+    });
+
+    try {
+      const screen = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <MainMapScreen
+            transitRepo={transitRepo}
+            favoritesRepo={favoritesRepo}
+            liveTrackingBridge={noopLiveBridge}
+            scooterProvider={disabledScooterProvider}
+            nowProvider={fixedNow}
+          />
+        </SafeAreaProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('db-loading-overlay')).toBeNull();
+      });
+
+      await fireEvent.press(screen.getByTestId('quick-about-button'));
+
+      expect(await screen.findByTestId('about-legal-modal')).toBeTruthy();
+      expect(screen.getByTestId('about-disclaimer-text')).toHaveTextContent(
+        /independente/i
+      );
+      expect(screen.getByTestId('about-official-site-button')).toHaveTextContent(
+        /granderecife\.pe\.gov\.br/
+      );
+      expect(screen.getByTestId('about-sources-section')).toHaveTextContent(/ODbL/);
+      expect(screen.getByTestId('about-sources-section')).toHaveTextContent(/OpenFreeMap/);
+      expect(screen.getByTestId('about-sources-section')).toHaveTextContent(
+        /CityBikes \/ Bike PE/
+      );
+      expect(screen.getByTestId('about-db-version')).toHaveTextContent('2.0.0');
+
+      await fireEvent.press(screen.getByTestId('about-modal-close-button'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('about-legal-modal')).toBeNull();
+      });
+
+      // Reabre e fecha via BackHandler nativo do Android
+      await fireEvent.press(screen.getByTestId('quick-about-button'));
+      expect(await screen.findByTestId('about-legal-modal')).toBeTruthy();
+
+      const latestBack = backHandlers[backHandlers.length - 1]!;
+      let handled: boolean | null | undefined = false;
+      await act(async () => {
+        handled = latestBack();
+      });
+      expect(handled).toBe(true);
+      await waitFor(() => {
+        expect(screen.queryByTestId('about-legal-modal')).toBeNull();
+      });
+    } finally {
+      backSpy.mockRestore();
+    }
+  });
 });
