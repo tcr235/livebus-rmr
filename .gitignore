@@ -37,3 +37,12 @@ assets/db/rmr-transit.db
 # Pastas locais de ferramentas e IDEs
 .qodo/
 .vscode/
+
+# Automação local v2 (estado transitório, locks e logs)
+AUTONOMOUS_LOG.md
+.auto-loop.lock
+.auto-build.lock
+.auto-md.lock
+.auto-loop.paused
+.auto-loop-state.json
+.telegram-offset
