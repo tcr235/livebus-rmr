@@ -82,6 +82,12 @@ function buildUnboundedChainPool(
   return [...Array.from(dedupedBySig.values()), ...extras].slice(0, 22);
 }
 
+export interface ActiveServiceContext {
+  serviceIds: readonly string[];
+  effectiveSeconds: number;
+  isPostMidnightCarryover?: boolean;
+}
+
 interface EvaluateContext {
   request: RoutePlanRequest;
   dataSource: RoutingDataSource;
@@ -89,21 +95,42 @@ interface EvaluateContext {
   maxResults: number;
 }
 
-async function evaluateShiftChains(
+interface EvaluatedChainWithWait {
+  result: EvaluatedChainResult;
+  waitFromNow: number;
+}
+
+async function evaluateContextChains(
   chains: TopologyCandidateChain[],
-  serviceIds: readonly string[],
-  startTimeSeconds: number,
-  isNextShiftFallback: boolean,
-  ctx: EvaluateContext
-): Promise<PlannedItinerary[]> {
+  context: ActiveServiceContext,
+  dataSource: RoutingDataSource
+): Promise<EvaluatedChainWithWait[]> {
   const caches: ChainEvalCaches = {
-    serviceKey: Array.from(serviceIds).sort().join('|'),
+    serviceKey: Array.from(context.serviceIds).sort().join('|'),
     depCache: new Map(),
     tripPairCache: new Map(),
   };
-  const evaluated = (
-    await Promise.all(chains.map((chain) => evaluateChainTimetable(chain, serviceIds, startTimeSeconds, ctx.dataSource, caches)))
-  ).filter((item): item is EvaluatedChainResult => item !== null);
+  const raw = await Promise.all(
+    chains.map((chain) =>
+      evaluateChainTimetable(chain, context.serviceIds, context.effectiveSeconds, dataSource, caches)
+    )
+  );
+  const out: EvaluatedChainWithWait[] = [];
+  for (const result of raw) {
+    if (!result) continue;
+    out.push({
+      result,
+      waitFromNow: Math.max(0, result.departureSeconds - context.effectiveSeconds),
+    });
+  }
+  return out;
+}
+
+async function finalizeEvaluatedChains(
+  evaluated: EvaluatedChainResult[],
+  isNextShiftFallback: boolean,
+  ctx: EvaluateContext
+): Promise<PlannedItinerary[]> {
   if (evaluated.length === 0) return [];
 
   const built = await materializePatternItineraries(ctx.request, evaluated, { isNextShiftFallback });
@@ -116,21 +143,59 @@ async function evaluateShiftChains(
   return populateWinningShapes(ranked, evaluated, ctx.dataSource, ctx.shapeCache);
 }
 
+function mergeContextEvaluations(
+  batches: readonly EvaluatedChainWithWait[][]
+): EvaluatedChainResult[] {
+  const bestByKey = new Map<string, EvaluatedChainWithWait>();
+  for (const batch of batches) {
+    for (const item of batch) {
+      const { chain } = item.result;
+      const key = `${chain.signature}|${chain.originAccess.stop.stopId}|${chain.destAccess.stop.stopId}`;
+      const existing = bestByKey.get(key);
+      if (!existing || item.waitFromNow < existing.waitFromNow) {
+        bestByKey.set(key, item);
+      }
+    }
+  }
+  return Array.from(bestByKey.values())
+    .sort((a, b) => a.waitFromNow - b.waitFromNow)
+    .map((item) => item.result);
+}
+
 async function evaluateAndRankChains(
   chains: TopologyCandidateChain[],
-  serviceIds: readonly string[],
-  nowSeconds: number,
+  activeContexts: readonly ActiveServiceContext[],
   nextShiftServiceIds: readonly string[],
   ctx: EvaluateContext
 ): Promise<PlannedItinerary[]> {
   if (chains.length === 0) return [];
 
-  const nowResults = await evaluateShiftChains(chains, serviceIds, nowSeconds, false, ctx);
+  let evaluated: EvaluatedChainResult[];
+  if (activeContexts.length === 1) {
+    const single = await evaluateContextChains(chains, activeContexts[0]!, ctx.dataSource);
+    evaluated = single.map((item) => item.result);
+  } else {
+    const batches = await Promise.all(
+      activeContexts.map((context) => evaluateContextChains(chains, context, ctx.dataSource))
+    );
+    evaluated = mergeContextEvaluations(batches);
+  }
+
+  const nowResults = await finalizeEvaluatedChains(evaluated, false, ctx);
   if (nowResults.length > 0) return nowResults;
 
   // Fallback para próximo turno caso esteja fora do horário de operação (ex.: madrugada)
   if (nextShiftServiceIds.length > 0) {
-    return evaluateShiftChains(chains.slice(0, 20), nextShiftServiceIds, NEXT_SHIFT_START_SECONDS, true, ctx);
+    const nextShiftEval = await evaluateContextChains(
+      chains.slice(0, 20),
+      { serviceIds: nextShiftServiceIds, effectiveSeconds: NEXT_SHIFT_START_SECONDS },
+      ctx.dataSource
+    );
+    return finalizeEvaluatedChains(
+      nextShiftEval.map((item) => item.result),
+      true,
+      ctx
+    );
   }
   return [];
 }
@@ -138,8 +203,7 @@ async function evaluateAndRankChains(
 export async function planWithPatternNetwork(
   request: RoutePlanRequest,
   dataSource: RoutingDataSource,
-  serviceIds: readonly string[],
-  nowSeconds: number,
+  activeContexts: readonly ActiveServiceContext[],
   nextShiftServiceIds: readonly string[]
 ): Promise<PlannedItinerary[]> {
   const network = await dataSource.getRoutePatternNetwork!();
@@ -154,9 +218,22 @@ export async function planWithPatternNetwork(
   };
 
   if (maxWalkMeters === null) {
-    return evaluateAndRankChains(buildUnboundedChainPool(network, request, maxTransfers), serviceIds, nowSeconds, nextShiftServiceIds, ctx);
+    return evaluateAndRankChains(
+      buildUnboundedChainPool(network, request, maxTransfers),
+      activeContexts,
+      nextShiftServiceIds,
+      ctx
+    );
   }
 
-  const boundedChains = discoverForRadius(network, request, maxWalkMeters, 36, maxWalkMeters, maxTransfers, 28);
-  return evaluateAndRankChains(boundedChains, serviceIds, nowSeconds, nextShiftServiceIds, ctx);
+  const boundedChains = discoverForRadius(
+    network,
+    request,
+    maxWalkMeters,
+    36,
+    maxWalkMeters,
+    maxTransfers,
+    28
+  );
+  return evaluateAndRankChains(boundedChains, activeContexts, nextShiftServiceIds, ctx);
 }

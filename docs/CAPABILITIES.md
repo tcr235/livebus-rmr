@@ -40,3 +40,4 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 - 2026-12-23: Modal 'Sobre, Fontes de Dados e Aviso Legal' acessível pelo QuickActions, com aviso de app independente, link granderecife.pe.gov.br, atribuições OSM (ODbL), OpenFreeMap e CityBikes / Bike PE, e exibição de versão do app e extra.dbVersion.
 - 2026-12-23: Onboarding de 2 passos no primeiro uso (horários offline, estimativa com trânsito, Modo Foco e Widget/PiP), salvo em rmr-user.db e com suporte ao botão Voltar do Android
 - 2026-12-23: Build Android de produção (`.aab`) com R8, `shrinkResources`, símbolos nativos, `allowBackup`/cleartext desativados e permissões sensíveis bloqueadas, sem afetar o APK do perfil `preview`.
+- 2026-12-23: Planejador RAPTOR com proteção para origem = destino, virada de meia-noite e madrugada mescladas, tarifa TI + VEM em 3 pernas e benchmark < 500ms no banco real
