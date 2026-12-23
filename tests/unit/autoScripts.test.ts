@@ -10,6 +10,7 @@ import {
   detectAgyCapabilities,
   discardProposal,
   evaluateQuota,
+  extractGateFailureSummary,
   formatFailureSnippet,
   getNextPendingTask,
   isQuotaErrorText,
@@ -623,6 +624,36 @@ Flags:
       expect(normalizeCommitMessage('fix(map): prevent crash on null bbox.\nextra body', 'T05')).toBe(
         'fix(map): prevent crash on null bbox'
       );
+    });
+
+    it('colapsa notas multilinha em updateTaskStatus e prioriza erro real em extractGateFailureSummary', () => {
+      const backlog = '# Backlog\n\n- [ ] **T04**: Hardening Android.\n';
+      const blocked = updateTaskStatus(backlog, 'T04', 'blocked', 'linha 1\n\nlinha 2\n  linha 3');
+      expect(blocked.ok).toBe(true);
+      expect(blocked.markdown).toContain('- [!] **T04**: Hardening Android. _(nota: linha 1 linha 2 linha 3)_');
+
+      const jestOutput = [
+        'pnpm test:unit (exit 1):',
+        '',
+        '> busao-rmr@1.0.0 test:unit',
+        '> jest --selectProjects unit',
+        '',
+        'PASS unit tests/unit/a.test.ts',
+        'PASS unit tests/unit/b.test.ts',
+        'PASS unit tests/unit/c.test.ts',
+        'PASS unit tests/unit/d.test.ts',
+        'PASS unit tests/unit/e.test.ts',
+        'PASS unit tests/unit/f.test.ts',
+        'Summary of all failing tests',
+        'FAIL tests/unit/addressGeocoding.test.ts',
+        '  signal=SIGSEGV, exitCode=null',
+      ].join('\n');
+
+      const summary = extractGateFailureSummary(jestOutput, 220);
+      expect(summary).toContain('pnpm test:unit (exit 1):');
+      expect(summary).toContain('FAIL tests/unit/addressGeocoding.test.ts');
+      expect(summary).toContain('SIGSEGV');
+      expect(summary).not.toContain('PASS unit tests/unit/a.test.ts');
     });
   });
 });

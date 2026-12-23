@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import {
   REVIEWER_JSON_SCHEMA,
   appendCapability,
+  extractGateFailureSummary,
   formatFailureSnippet,
   getNextPendingTask,
   normalizeCommitMessage,
@@ -49,6 +50,7 @@ const PROTECTED_CONTROL_FILES = [
 
 const IGNORED_GIT_EXCLUDES = [
   'AUTONOMOUS_LOG.md',
+  '.auto-build.log',
   '.auto-loop.lock',
   '.auto-build.lock',
   '.auto-md.lock',
@@ -135,6 +137,12 @@ function runDeterministicGate() {
     ['pnpm', ['test:integration']],
   ];
 
+  // Garante que pnpm e workers do Jest usem sempre o mesmo binário Node (v22) que executa este loop
+  const gateEnv = {
+    ...process.env,
+    PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`,
+  };
+
   const failures = [];
   for (const [cmd, args] of commands) {
     appendLog(`[gate] executando ${cmd} ${args.join(' ')}`);
@@ -143,7 +151,7 @@ function runDeterministicGate() {
       encoding: 'utf8',
       timeout: 10 * 60 * 1000,
       maxBuffer: 10 * 1024 * 1024,
-      env: process.env,
+      env: gateEnv,
     });
     if (run.status !== 0) {
       const tail = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.slice(-3500);
@@ -411,7 +419,11 @@ async function runLoop() {
     }
     gate = runDeterministicGate();
     if (!gate.ok) {
-      await handleTaskFailure(task, `Portão determinístico falhou após reparo:\n${gate.errorOutput.slice(0, 400)}`, state);
+      await handleTaskFailure(
+        task,
+        `Portão determinístico falhou após reparo:\n${extractGateFailureSummary(gate.errorOutput, 500)}`,
+        state
+      );
       process.exit(1);
     }
   }
@@ -492,7 +504,11 @@ async function runLoop() {
     }
     gate = runDeterministicGate();
     if (!gate.ok) {
-      await handleTaskFailure(task, `Portão falhou após ajustes do Reviewer:\n${gate.errorOutput.slice(0, 400)}`, state);
+      await handleTaskFailure(
+        task,
+        `Portão falhou após ajustes do Reviewer:\n${extractGateFailureSummary(gate.errorOutput, 500)}`,
+        state
+      );
       process.exit(1);
     }
   }
