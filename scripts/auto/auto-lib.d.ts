@@ -128,6 +128,15 @@ export interface AgyRunResult {
   commandUsed?: string | null;
 }
 
+export interface ActiveTaskState {
+  id: string;
+  description?: string | null;
+  stage?: string | null;
+  pid?: number | null;
+  startedAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface ReviewerRetryResult {
   ok: boolean;
   isQuotaError: boolean;
@@ -141,6 +150,12 @@ export const PROTECTED_BRANCHES: Set<string>;
 export const CONVENTIONAL_COMMIT_TYPES: readonly string[];
 export const REVIEWER_JSON_SCHEMA: Record<string, unknown>;
 export function normalizeCommitMessage(rawMsg: string, fallbackTaskId?: string): string;
+export function escapeTelegramHtml(text: string): string;
+export function formatTelegramHtml(text: string): string;
+export function formatActiveTaskStatus(
+  activeTask: ActiveTaskState | null | undefined,
+  options?: { isPidAlive?: (pid: number) => boolean; nowMs?: number; maxDescLen?: number }
+): { active: boolean; text: string | null };
 export function chunkTelegramMessage(text: string, maxLen?: number): string[];
 export function parseEnvContent(content: string): Record<string, string>;
 export function validateAutomationBranch(
@@ -154,6 +169,12 @@ export function evaluateQuota(
   thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
 ): QuotaEvaluation;
 export function isQuotaErrorText(text: string): boolean;
+export function detectAgyQuotaError(run?: {
+  ok?: boolean;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+}): boolean;
 export function extractAllJsonObjects(rawOutput: string): Record<string, unknown>[];
 export function extractJsonObject(
   rawOutput: string,

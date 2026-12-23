@@ -1,3 +1,8 @@
+import {
+  fetchJsonWithResilience,
+  LruTtlCache,
+  type ResilientRetryOptions,
+} from '@/data/http';
 import { haversineDistanceMeters } from '@/domain/geo/haversine';
 import { formatSecondsToHHMM } from '@/domain/gtfs/time';
 import type { ItineraryLeg, PlannedItinerary } from '@/domain/routing/types';
@@ -24,6 +29,8 @@ export interface OsrmBikeRouteOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   ttlMs?: number;
+  maxCacheEntries?: number;
+  retryOptions?: ResilientRetryOptions;
   baseUrl?: string;
   nowFn?: () => number;
 }
@@ -41,6 +48,7 @@ interface OsrmRouteResponse {
 const DEFAULT_BIKE_BASE_URL = 'https://routing.openstreetmap.de/routed-bike/route/v1/bike';
 const DEFAULT_TIMEOUT_MS = 3500;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_MAX_CACHE_ENTRIES = 128;
 
 export function estimateBikeFallback(
   from: { lat: number; lon: number },
@@ -66,17 +74,22 @@ export function estimateBikeFallback(
 export class OsrmBikeRouteProvider implements BikeRouteProvider {
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
-  private readonly ttlMs: number;
   private readonly baseUrl: string;
   private readonly nowFn: () => number;
-  private readonly cache = new Map<string, { expiresAt: number; value: BikeRouteResult }>();
+  private readonly retryOptions?: ResilientRetryOptions;
+  private readonly cache: LruTtlCache<string, BikeRouteResult>;
 
   constructor(options: OsrmBikeRouteOptions = {}) {
     this.fetchFn = options.fetchFn ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BIKE_BASE_URL).replace(/\/+$/, '');
     this.nowFn = options.nowFn ?? Date.now;
+    this.retryOptions = options.retryOptions;
+    this.cache = new LruTtlCache<string, BikeRouteResult>({
+      maxEntries: options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES,
+      ttlMs: options.ttlMs ?? DEFAULT_TTL_MS,
+      nowFn: this.nowFn,
+    });
   }
 
   async getBikeRoute(
@@ -89,24 +102,20 @@ export class OsrmBikeRouteProvider implements BikeRouteProvider {
     }
 
     const key = `${from.lat.toFixed(5)},${from.lon.toFixed(5)}->${to.lat.toFixed(5)},${to.lon.toFixed(5)}`;
-    const now = this.nowFn();
     const cached = this.cache.get(key);
-    if (cached && cached.expiresAt > now) {
-      return cached.value;
+    if (cached) {
+      return cached;
     }
-
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
       const url = `${this.baseUrl}/${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`;
-      const response = await this.fetchFn(url, { signal: controller.signal });
-      if (!response.ok) {
-        return estimateBikeFallback(from, to);
-      }
-      const data = (await response.json()) as OsrmRouteResponse;
+      const data = await fetchJsonWithResilience<OsrmRouteResponse>(url, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        signal: options.signal,
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
       const route = data.routes?.[0];
       const coords = route?.geometry?.coordinates;
       if (!coords || coords.length < 2) {
@@ -135,13 +144,10 @@ export class OsrmBikeRouteProvider implements BikeRouteProvider {
         rideSeconds,
         isExactBikeRoute: true,
       };
-      this.cache.set(key, { expiresAt: this.nowFn() + this.ttlMs, value });
+      this.cache.set(key, value);
       return value;
     } catch {
       return estimateBikeFallback(from, to);
-    } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener('abort', onAbort);
     }
   }
 }

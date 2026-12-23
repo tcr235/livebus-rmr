@@ -41,3 +41,5 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 - 2026-12-23: Onboarding de 2 passos no primeiro uso (horários offline, estimativa com trânsito, Modo Foco e Widget/PiP), salvo em rmr-user.db e com suporte ao botão Voltar do Android
 - 2026-12-23: Build Android de produção (`.aab`) com R8, `shrinkResources`, símbolos nativos, `allowBackup`/cleartext desativados e permissões sensíveis bloqueadas, sem afetar o APK do perfil `preview`.
 - 2026-12-23: Planejador RAPTOR com proteção para origem = destino, virada de meia-noite e madrugada mescladas, tarifa TI + VEM em 3 pernas e benchmark < 500ms no banco real
+- 2026-12-23: Resiliência de rede em `src/data/`: timeout explícito, cancelamento por `AbortSignal`, backoff exponencial leve com `Retry-After` e cache LRU+TTL por provider.
+- 2026-12-23: Botão discreto no StopBottomSheet para reportar problema na parada/horário via EXPO_PUBLIC_FEEDBACK_URL ou mailto pré-preenchido com stop_id, nome da parada e dbVersion.

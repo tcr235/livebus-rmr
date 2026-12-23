@@ -178,6 +178,7 @@ describe('Fluxo Integrado de UI (RNTL + Zustand + SQLite Real + Mock MapLibre)',
       expect(screen.getByTestId('stop-sheet-title')).toHaveTextContent('TI Rio Doce');
     });
     expect(screen.getByTestId('stop-sheet-category-badge')).toHaveTextContent('TI');
+    expect(screen.getByTestId('stop-report-problem-button')).toBeTruthy();
 
     // Aguarda card de chegada da linha 2920
     const trackBtn2920 = await screen.findByTestId('track-bus-button-2920');

@@ -8,10 +8,14 @@ import {
   chunkTelegramMessage,
   createEmptyReleaseGate,
   detectAgyCapabilities,
+  detectAgyQuotaError,
   discardProposal,
+  escapeTelegramHtml,
   evaluateQuota,
   extractGateFailureSummary,
+  formatActiveTaskStatus,
   formatFailureSnippet,
+  formatTelegramHtml,
   getNextPendingTask,
   isQuotaErrorText,
   markReleaseGateAwaitingReview,
@@ -654,6 +658,135 @@ Flags:
       expect(summary).toContain('FAIL tests/unit/addressGeocoding.test.ts');
       expect(summary).toContain('SIGSEGV');
       expect(summary).not.toContain('PASS unit tests/unit/a.test.ts');
+    });
+  });
+
+  describe('formatTelegramHtml e escapeTelegramHtml', () => {
+    it('converte headings, negrito, código inline e blocos cercados preservando comandos clicáveis', () => {
+      const input = [
+        '## Busão RMR — Status & PR',
+        '',
+        'Use /aprovar_pr <ajustes> ou /reverter <Txx>.',
+        'Arquivo: `src/app/_layout.tsx` (**não** alterar `**raw**`).',
+        '',
+        '```ts',
+        'if (a < b && c > d) console.log("ok");',
+        '```',
+      ].join('\n');
+
+      const html = formatTelegramHtml(input);
+      expect(html).toContain('<b>Busão RMR — Status &amp; PR</b>');
+      expect(html).toContain('Use /aprovar_pr &lt;ajustes&gt; ou /reverter &lt;Txx&gt;.');
+      expect(html).toContain('<code>src/app/_layout.tsx</code>');
+      expect(html).toContain('<b>não</b>');
+      expect(html).toContain('<code>**raw**</code>');
+      expect(html).toContain('<pre>if (a &lt; b &amp;&amp; c &gt; d) console.log("ok");</pre>');
+      expect(escapeTelegramHtml('a < b & c > d')).toBe('a &lt; b &amp; c &gt; d');
+      expect(formatTelegramHtml('')).toBe('');
+    });
+  });
+
+  describe('formatActiveTaskStatus', () => {
+    it('formata task ativa com etapa, tempo decorrido e descrição truncada', () => {
+      const nowMs = new Date('2026-12-23T20:15:00Z').getTime();
+      const longDesc = 'Implementar resiliência de rede com `AbortController`, timeout explícito e cache LRU completo para todas as chamadas HTTP.';
+      const res = formatActiveTaskStatus(
+        {
+          id: 'T07',
+          description: longDesc,
+          stage: 'Builder',
+          pid: 12345,
+          startedAt: '2026-12-23T20:03:00Z',
+        },
+        { isPidAlive: () => true, nowMs, maxDescLen: 80 }
+      );
+      expect(res.active).toBe(true);
+      expect(res.text).toContain('**Em andamento:** **T07** — Builder (há 12 min)');
+      expect(res.text).toContain('AbortController');
+      expect(res.text).not.toContain('`');
+      expect(res.text?.endsWith('...')).toBe(true);
+
+      const hoursRes = formatActiveTaskStatus(
+        {
+          id: 'T08',
+          description: 'Curta',
+          stage: 'Reviewer',
+          pid: 12345,
+          startedAt: '2026-12-23T19:00:00Z',
+        },
+        { isPidAlive: () => true, nowMs }
+      );
+      expect(hoursRes.text).toContain('(há 1h 15min)');
+    });
+
+    it('ignora task ausente ou com PID encerrado (estado obsoleto)', () => {
+      expect(formatActiveTaskStatus(null)).toEqual({ active: false, text: null });
+      expect(
+        formatActiveTaskStatus(
+          { id: 'T07', pid: 99999, stage: 'Builder' },
+          { isPidAlive: () => false }
+        )
+      ).toEqual({ active: false, text: null });
+    });
+  });
+
+  describe('detectAgyQuotaError', () => {
+    it('não gera falso positivo quando execução bem-sucedida menciona HTTP 429 ou rate limit', () => {
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: 'Implementado backoff leve para HTTP 429 e rate limit com testes unitários.',
+          stderr: '',
+        })
+      ).toBe(false);
+
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 'SUCCESS', response: 'Added HTTP 429 retry test' }),
+          stderr: '',
+        })
+      ).toBe(false);
+    });
+
+    it('detecta erro real de cota em falha, stderr com stdout vazio ou envelope JSON de erro', () => {
+      expect(
+        detectAgyQuotaError({
+          ok: false,
+          exitCode: 1,
+          stdout: '',
+          stderr: 'ERROR: RESOURCE_EXHAUSTED (HTTP 429)',
+        })
+      ).toBe(true);
+
+      expect(
+        detectAgyQuotaError({
+          ok: false,
+          exitCode: 2,
+          stdout: 'Quota exceeded for current window',
+          stderr: '',
+        })
+      ).toBe(true);
+
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: '',
+          stderr: 'quota exceeded, please try later',
+        })
+      ).toBe(true);
+
+      expect(
+        detectAgyQuotaError({
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({ status: 'ERROR', error: 'RESOURCE_EXHAUSTED' }),
+          stderr: '',
+        })
+      ).toBe(true);
     });
   });
 });

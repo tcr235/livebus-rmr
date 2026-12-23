@@ -9,6 +9,126 @@
 const PROTECTED_BRANCHES = new Set(['main', 'master', 'HEAD', '']);
 
 /**
+ * Escapa caracteres especiais para HTML seguro no Telegram (parse_mode: 'HTML').
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeTelegramHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Converte um subconjunto seguro de Markdown (headings, **negrito**, `código` e ```bloco```)
+ * para HTML compatível com a Bot API do Telegram, preservando underscores e /comandos clicáveis.
+ * @param {string} text
+ * @returns {string}
+ */
+function formatTelegramHtml(text) {
+  const input = String(text ?? '');
+  if (!input) {
+    return '';
+  }
+
+  const codeBlocks = [];
+  const inlineCodes = [];
+
+  // 1) Protege blocos de código (```...```) antes de escapar HTML
+  let work = input.replace(/```(?:[a-zA-Z0-9_+-]+)?\n?([\s\S]*?)```/g, (_match, code) => {
+    const cleaned = String(code ?? '').replace(/^\n|\n$/g, '');
+    const token = `\u0000CODEBLOCK_${codeBlocks.length}\u0000`;
+    codeBlocks.push(`<pre>${escapeTelegramHtml(cleaned)}</pre>`);
+    return token;
+  });
+
+  // 2) Protege trechos de código inline (`...`)
+  work = work.replace(/`([^`\n]+)`/g, (_match, code) => {
+    const token = `\u0000INLINECODE_${inlineCodes.length}\u0000`;
+    inlineCodes.push(`<code>${escapeTelegramHtml(code)}</code>`);
+    return token;
+  });
+
+  // 3) Escapa &, <, > fora dos blocos de código
+  work = escapeTelegramHtml(work);
+
+  // 4) Headings Markdown (#, ##, ###) -> negrito
+  work = work.replace(/^#{1,3}\s+(.+)$/gm, '<b>$1</b>');
+
+  // 5) Negrito (**texto**) -> <b>texto</b> (não mexe em _ simples para preservar /aprovar_pr e snake_case)
+  work = work.replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>');
+
+  // 6) Restaura código inline e blocos de código
+  work = work.replace(/\u0000INLINECODE_(\d+)\u0000/g, (_m, idx) => inlineCodes[Number(idx)] ?? '');
+  work = work.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_m, idx) => codeBlocks[Number(idx)] ?? '');
+
+  return work;
+}
+
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+/**
+ * Formata a task atualmente em execução (a partir de `.auto-loop-state.json`)
+ * validando se o PID do loop ainda está vivo para nunca exibir estado fantasma.
+ * @param {object | null | undefined} activeTask
+ * @param {{ isPidAlive?: (pid: number) => boolean; nowMs?: number; maxDescLen?: number }} [options]
+ * @returns {{ active: boolean; text: string | null }}
+ */
+function formatActiveTaskStatus(activeTask, options = {}) {
+  if (!activeTask || typeof activeTask !== 'object' || !activeTask.id) {
+    return { active: false, text: null };
+  }
+  const isPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : defaultIsPidAlive;
+  if (!isPidAlive(Number(activeTask.pid))) {
+    return { active: false, text: null };
+  }
+
+  const nowMs = Number.isFinite(options.nowMs) ? Number(options.nowMs) : Date.now();
+  const maxDescLen = Number.isFinite(options.maxDescLen) && options.maxDescLen > 0 ? Math.floor(options.maxDescLen) : 100;
+
+  let elapsed = '';
+  if (activeTask.startedAt) {
+    const startedMs = new Date(activeTask.startedAt).getTime();
+    if (Number.isFinite(startedMs)) {
+      const diffMs = Math.max(0, nowMs - startedMs);
+      if (diffMs < 60_000) {
+        elapsed = 'há <1 min';
+      } else if (diffMs < 3_600_000) {
+        elapsed = `há ${Math.floor(diffMs / 60_000)} min`;
+      } else {
+        const hours = Math.floor(diffMs / 3_600_000);
+        const mins = Math.floor((diffMs % 3_600_000) / 60_000);
+        elapsed = `há ${hours}h ${mins}min`;
+      }
+    }
+  }
+
+  const stage = String(activeTask.stage || 'em execução').trim();
+  const header = `**Em andamento:** **${activeTask.id}** — ${stage}${elapsed ? ` (${elapsed})` : ''}`;
+  const rawDesc = String(activeTask.description ?? '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!rawDesc) {
+    return { active: true, text: header };
+  }
+  const desc = rawDesc.length > maxDescLen ? `${rawDesc.slice(0, maxDescLen - 3).trimEnd()}...` : rawDesc;
+  return { active: true, text: `${header}\n${desc}` };
+}
+
+/**
  * Quebra textos longos em blocos de até maxLen caracteres respeitando quebras de linha.
  * @param {string} text
  * @param {number} [maxLen=3800]
@@ -527,6 +647,43 @@ function isQuotaErrorText(text) {
   return /resource_exhausted|quota\s*(exceeded|exhausted|limit|reached)|rate[\s_-]?limit|\b429\b|too many requests|usage limit|limit reached|cota\s+(esgotada|excedida|atingida)/.test(
     sample
   );
+}
+
+/**
+ * Determina se uma execução do `agy` falhou por esgotamento real de cota.
+ * Evita falsos positivos quando o processo termina com sucesso (exitCode 0) e o modelo
+ * apenas menciona "HTTP 429" ou "rate limit" no resumo de código/testes (ex.: T07).
+ * @param {{ ok?: boolean; exitCode?: number; stdout?: string; stderr?: string }} [run]
+ * @returns {boolean}
+ */
+function detectAgyQuotaError({ ok = false, exitCode = 1, stdout = '', stderr = '' } = {}) {
+  const out = String(stdout ?? '').trim();
+  const err = String(stderr ?? '').trim();
+
+  if (!ok || exitCode !== 0) {
+    return isQuotaErrorText(err) || isQuotaErrorText(out);
+  }
+
+  // Mesmo com exitCode 0, respeita envelope JSON explícito de erro do agy
+  if (out.startsWith('{') && out.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(out);
+      const status = String(parsed?.status ?? '').toUpperCase();
+      if (status === 'ERROR' || status === 'FAILED' || parsed?.is_error === true) {
+        return isQuotaErrorText(
+          [parsed?.error, parsed?.message, parsed?.response, err].filter(Boolean).join('\n')
+        );
+      }
+    } catch {
+      // não é JSON único válido — trata como texto normal
+    }
+  }
+
+  if (!out && err) {
+    return isQuotaErrorText(err);
+  }
+
+  return false;
 }
 
 /**
@@ -1442,6 +1599,9 @@ module.exports = {
   PROTECTED_BRANCHES,
   CONVENTIONAL_COMMIT_TYPES,
   normalizeCommitMessage,
+  escapeTelegramHtml,
+  formatTelegramHtml,
+  formatActiveTaskStatus,
   chunkTelegramMessage,
   parseEnvContent,
   validateAutomationBranch,
@@ -1449,6 +1609,7 @@ module.exports = {
   parseQuotaOutput,
   evaluateQuota,
   isQuotaErrorText,
+  detectAgyQuotaError,
   REVIEWER_JSON_SCHEMA,
   extractAllJsonObjects,
   extractJsonObject,

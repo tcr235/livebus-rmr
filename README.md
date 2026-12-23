@@ -43,6 +43,7 @@ Copie `.env.example` para `.env` se quiser habilitar integrações externas opci
 - `EXPO_PUBLIC_TRAFFIC_API_KEY` e `EXPO_PUBLIC_TRAFFIC_API_URL`: fator de trânsito externo com cache em memória (TTL de 2 minutos) e fallback automático para `RecifeTrafficHeuristicProvider`.
 - `EXPO_PUBLIC_GTFS_RT_URL`: feed JSON compatível com GTFS-RT para posições em `Tempo Real` com fallback para `EstimatedTrackingProvider`.
 - `EXPO_PUBLIC_SCOOTER_GBFS_URL`: URL pública GBFS (`free_bike_status.json` ou `gbfs.json`) para habilitar a camada de patinetes elétricos na RMR (quando vazio, a opção permanece desabilitada com transparência na UI).
+- `EXPO_PUBLIC_FEEDBACK_URL`: URL HTTPS ou `mailto:` opcional para o botão discreto "Reportar problema na parada/horário" no `StopBottomSheet` (quando ausente, faz fallback para `mailto:` pré-preenchido com `stop_id`, nome da parada e `dbVersion`).
 
 > **Nota de build nativo:** Como PiP (`MainActivity`), `ForegroundService` e `@maplibre/maplibre-react-native` usam código nativo Android, alterações em plugins nativos/Kotlin exigem recompilar o APK via Gradle (`android/gradlew assembleRelease`) ou `eas build --platform android --profile preview`.
 

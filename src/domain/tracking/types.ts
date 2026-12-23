@@ -4,6 +4,7 @@ export interface TrafficQueryContext {
   lat?: number;
   lon?: number;
   now: Date;
+  signal?: AbortSignal;
 }
 
 export interface TrafficFactorProvider {

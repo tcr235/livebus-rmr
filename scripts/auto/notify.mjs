@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
-import { chunkTelegramMessage } from './auto-lib.js';
+import { chunkTelegramMessage, formatTelegramHtml } from './auto-lib.js';
 import { isPlaceholderValue, loadAutoEnv } from './agy-client.mjs';
 
 loadAutoEnv();
@@ -23,28 +23,34 @@ export async function sendTelegram(text, options = {}) {
     return { ok: false, skipped: true, reason: 'telegram_not_configured' };
   }
 
-  const chunks = chunkTelegramMessage(String(text ?? ''), 3800);
+  const chunks = chunkTelegramMessage(String(text ?? ''), 3400);
   if (chunks.length === 0) {
     return { ok: false, skipped: true, reason: 'empty_message' };
   }
 
+  const parseMode = options.parseMode === undefined ? 'HTML' : options.parseMode;
   const endpoint = `https://api.telegram.org/bot${token}/sendMessage`;
   let sentCount = 0;
 
   for (const chunk of chunks) {
     let lastError = null;
     let delivered = false;
+    let useHtml = parseMode === 'HTML';
 
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
+        const payload = {
+          chat_id: chatId,
+          text: useHtml ? formatTelegramHtml(chunk) : chunk,
+          disable_web_page_preview: true,
+        };
+        if (useHtml) {
+          payload.parse_mode = 'HTML';
+        }
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: chunk,
-            disable_web_page_preview: true,
-          }),
+          body: JSON.stringify(payload),
           signal: AbortSignal.timeout(15_000),
         });
         if (response.ok) {
@@ -59,6 +65,13 @@ export async function sendTelegram(text, options = {}) {
           // ignora erro ao ler body
         }
         lastError = { status: response.status, detail: bodySnippet || 'empty_body' };
+        if (response.status === 400 && useHtml && attempt === 1) {
+          console.error(
+            `[notify] Telegram HTTP 400 com HTML; reenviando em texto puro: ${lastError.detail}`
+          );
+          useHtml = false;
+          continue;
+        }
         console.error(
           `[notify] Telegram HTTP ${response.status} (tentativa ${attempt}/2): ${lastError.detail}`
         );

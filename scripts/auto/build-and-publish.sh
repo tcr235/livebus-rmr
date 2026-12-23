@@ -82,12 +82,18 @@ on_error() {
   log_tail="$(format_log_tail)"
   echo "[build] $(date -Is) FALHOU na etapa=$CURRENT_STEP (linha=$line_no, exit=$exit_code)"
   if [[ -n "$log_tail" ]]; then
-    notify "[Busão RMR] Build/publicação FALHOU (modo=$BUILD_MODE, etapa=$CURRENT_STEP, linha=$line_no, exit=$exit_code).
+    notify "**Busão RMR — Build/publicação FALHOU**
 
-Últimas linhas (AUTONOMOUS_BUILD.log):
-$log_tail"
+**Modo:** \`$BUILD_MODE\` | **Etapa:** \`$CURRENT_STEP\` | **Linha:** \`$line_no\` | **Exit:** \`$exit_code\`
+
+**Últimas linhas (\`AUTONOMOUS_BUILD.log\`):**
+\`\`\`
+$log_tail
+\`\`\`"
   else
-    notify "[Busão RMR] Build/publicação FALHOU (modo=$BUILD_MODE, etapa=$CURRENT_STEP, linha=$line_no, exit=$exit_code)."
+    notify "**Busão RMR — Build/publicação FALHOU**
+
+**Modo:** \`$BUILD_MODE\` | **Etapa:** \`$CURRENT_STEP\` | **Linha:** \`$line_no\` | **Exit:** \`$exit_code\`"
   fi
   exit "$exit_code"
 }
@@ -101,10 +107,14 @@ on_signal() {
   local log_tail
   log_tail="$(format_log_tail)"
   echo "[build] $(date -Is) INTERROMPIDO por sinal $sig na etapa=$CURRENT_STEP"
-  notify "[Busão RMR] Build/publicação INTERROMPIDO ($sig) na etapa=$CURRENT_STEP.
+  notify "**Busão RMR — Build/publicação INTERROMPIDO ($sig)**
 
-Últimas linhas (AUTONOMOUS_BUILD.log):
-${log_tail:-(sem log)}"
+**Etapa:** \`$CURRENT_STEP\`
+
+**Últimas linhas (\`AUTONOMOUS_BUILD.log\`):**
+\`\`\`
+${log_tail:-(sem log)}
+\`\`\`"
   exit 143
 }
 
@@ -162,7 +172,9 @@ fi
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 echo "[build] $(date -Is) Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)"
 echo "[build] ANDROID_HOME=$ANDROID_HOME | JAVA_HOME=${JAVA_HOME:-unset} | NODE=$NODE_BIN ($("$NODE_BIN" -v)) | WORKERS=$GRADLE_MAX_WORKERS | MINIFY=$ANDROID_MINIFY"
-notify "[Busão RMR] Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)..."
+notify "**Busão RMR — Iniciando build Android**
+
+**Modo:** \`$BUILD_MODE\` | **Perfil:** \`$EAS_PROFILE\` | **Branch:** \`$BRANCH\`"
 
 CURRENT_STEP="db-asset-check"
 ensure_local_transit_db
@@ -182,10 +194,13 @@ case "$BUILD_MODE" in
       }
     ' "$JSON_OUT")"
     if [[ -n "$BUILD_URL" ]]; then
-      notify "[Busão RMR] Build EAS ($EAS_PROFILE) concluído!
-Download/detalhes: $BUILD_URL"
+      notify "**Busão RMR — Build EAS (\`$EAS_PROFILE\`) concluído!**
+
+**Download/detalhes:** $BUILD_URL"
     else
-      notify "[Busão RMR] Build EAS ($EAS_PROFILE) concluído! Confira o painel do Expo para baixar o APK."
+      notify "**Busão RMR — Build EAS (\`$EAS_PROFILE\`) concluído!**
+
+Confira o painel do Expo para baixar o APK."
     fi
     ;;
 
@@ -245,7 +260,10 @@ Download/detalhes: $BUILD_URL"
     echo "[build] $(date -Is) Enviando APK ao Firebase App Distribution (grupos=${FIREBASE_GROUPS:-none})..."
     firebase "${DIST_ARGS[@]}" --release-notes "Busão RMR ($BRANCH) — $SHORT_SHA"
     echo "[build] $(date -Is) Upload no Firebase concluído com sucesso."
-    notify "[Busão RMR] APK local arm64-v8a ($APK_SIZE) publicado no Firebase App Distribution! ($BRANCH — $SHORT_SHA)"
+    notify "**Busão RMR — APK publicado no Firebase!**
+
+**Pacote:** \`arm64-v8a\` (\`$APK_SIZE\`)
+**Branch:** \`$BRANCH\` — \`$SHORT_SHA\`"
     ;;
 
   *)

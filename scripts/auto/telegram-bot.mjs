@@ -7,6 +7,7 @@ import {
   addBacklogTask,
   approveProposal,
   discardProposal,
+  formatActiveTaskStatus,
   parseBacklogTasks,
   parseProposals,
   parseTelegramCommand,
@@ -58,15 +59,15 @@ const TELEGRAM_BOT_COMMANDS = [
 ];
 
 const HELP_TEXT = [
-  'Busão RMR — Guia de Comandos',
+  '**Busão RMR — Guia de Comandos**',
   '',
-  'Monitoramento:',
-  '• /status — mostra branch, estado (ativo/pausado), backlog, Release Gate/PR e cota',
-  '• /pause — pausa o loop e o Scout (.auto-loop.paused)',
+  '**Monitoramento**',
+  '• /status — branch, estado, backlog, lote/PR e cota',
+  '• /pause — pausa o loop e o Scout (`.auto-loop.paused`)',
   '• /resume — retoma a execução automática',
   '• /help — exibe esta mensagem completa',
   '',
-  'Fila & Scout:',
+  '**Fila & Scout**',
   '• /add <tarefa> — adiciona no fim da fila (ex.: /add Melhorar contraste do HUD)',
   '• /top <tarefa> — adiciona com prioridade máxima no topo',
   '• /propostas — lista propostas aguardando triagem',
@@ -74,17 +75,17 @@ const HELP_TEXT = [
   '• /descartar <Pxx> — descarta proposta (ex.: /descartar P02)',
   '• /pesquisar — executa o Agente 1 (Scout) agora',
   '',
-  'Release Gate & PR:',
+  '**Release Gate & PR**',
   '• /pr — fecha o lote atual sob demanda, abre/atualiza PR e publica APK',
-  '• /aprovar_pr — squash-merge na main (sem apagar branch) e libera o loop',
-  '• /aprovar_pr <ajustes> — merge na main + tarefa prioritária de follow-up (ex.: /aprovar_pr Aumentar fonte do botão)',
-  '• /revisar_pr <correção> — mantém o PR aberto e roda 1 correção imediata (ex.: /revisar_pr Corrigir padding no modal)',
+  '• /aprovar_pr — squash-merge na `main` (sem apagar branch) e libera o loop',
+  '• /aprovar_pr <ajustes> — merge na `main` + follow-up no topo (ex.: /aprovar_pr Aumentar fonte do botão)',
+  '• /revisar_pr <correção> — mantém PR aberto e roda 1 correção (ex.: /revisar_pr Corrigir padding no modal)',
   '• /reverter <Txx> — reverte uma task do lote e atualiza PR + APK (ex.: /reverter T02)',
   '',
-  'Build & Consulta:',
+  '**Build & Consulta**',
   '• /run — dispara 1 ciclo do loop (Builder + Portão + Reviewer)',
   '• /build — dispara build/envio do APK (Firebase/EAS)',
-  '• /ask <pergunta> — pergunta somente leitura ao código (ex.: /ask Onde fica o cálculo de ETA?)',
+  '• /ask <pergunta> — pergunta somente leitura (ex.: /ask Onde fica o cálculo de ETA?)',
 ].join('\n');
 
 const PLAIN_TEXT_HINT =
@@ -145,6 +146,51 @@ function getCurrentBranch() {
   }
 }
 
+function getGitLogSummary(ref = 'HEAD', limit = 10) {
+  try {
+    return execFileSync('git', ['log', '--oneline', '-n', String(limit), ref], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    return '(indisponível)';
+  }
+}
+
+function collectAskContext() {
+  const parts = [
+    `Branch atual: ${getCurrentBranch()}`,
+    `Release Gate:\n${formatReleaseGateStatusLine(loadReleaseGate(), getBatchSize())}`,
+    `Últimos commits (HEAD):\n${getGitLogSummary('HEAD', 10)}`,
+    `Últimos commits (origin/main):\n${getGitLogSummary('origin/main', 10)}`,
+  ];
+
+  const capabilitiesFile = path.join(REPO_ROOT, 'docs', 'CAPABILITIES.md');
+  if (fs.existsSync(capabilitiesFile)) {
+    const capText = fs.readFileSync(capabilitiesFile, 'utf8').slice(0, 3000);
+    parts.push(`docs/CAPABILITIES.md:\n${capText}`);
+  }
+  if (fs.existsSync(BACKLOG_FILE)) {
+    const backlogText = fs.readFileSync(BACKLOG_FILE, 'utf8').slice(0, 3000);
+    parts.push(`AUTONOMOUS_BACKLOG.md:\n${backlogText}`);
+  }
+  return parts.join('\n\n');
+}
+
+function buildAskPrompt(question, context) {
+  return [
+    'Responda de forma concisa em português (SOMENTE LEITURA, não altere arquivos).',
+    'IMPORTANTE: NÃO chame `run_command` nem execute comandos no terminal (comandos de shell são bloqueados no modo headless e encerram a resposta vazia).',
+    'Use o contexto abaixo; se precisar verificar detalhes do código-fonte, use apenas ferramentas de leitura de arquivo.',
+    '',
+    '=== CONTEXTO ATUAL DO REPOSITÓRIO ===',
+    context,
+    '',
+    '=== PERGUNTA DO USUÁRIO ===',
+    question,
+  ].join('\n');
+}
+
 function commitControlFile(files, message) {
   const branch = getCurrentBranch();
   const check = validateAutomationBranch(branch, REQUIRED_BRANCH);
@@ -171,18 +217,40 @@ function spawnDetachedScript(command, args, label) {
   return `${label} iniciado em segundo plano (PID ${child.pid ?? 'n/a'}).`;
 }
 
+function formatLocalTimestamp(iso) {
+  if (!iso) {
+    return '-';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return String(iso);
+  }
+  try {
+    const formatted = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Recife',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+    return `${formatted} (Recife)`;
+  } catch {
+    return String(iso);
+  }
+}
+
 function formatReleaseGateStatusLine(gate, batchSize) {
   if (gate.status === 'awaiting_review' || gate.status === 'fixing') {
     const label = gate.status === 'awaiting_review' ? 'AGUARDANDO APROVAÇÃO' : 'CORRIGINDO PR';
     const taskIds = gate.tasks.length > 0 ? gate.tasks.map((t) => t.id).join(', ') : 'nenhuma';
     return [
-      `Release Gate: ${label}`,
-      `PR: #${gate.prNumber ?? '?'} ${gate.prUrl || ''}`.trim(),
-      `Tasks no lote: ${taskIds}`,
+      `**Release Gate:** ${label}`,
+      `**PR:** #${gate.prNumber ?? '?'} ${gate.prUrl || ''}`.trim(),
+      `**Tasks no lote:** ${taskIds}`,
     ].join('\n');
   }
   const ids = gate.tasks.length > 0 ? ` (${gate.tasks.map((t) => t.id).join(', ')})` : '';
-  return `Lote atual: ${gate.tasks.length}/${batchSize} tasks${ids}`;
+  return `**Lote atual:** ${gate.tasks.length}/${batchSize} tasks${ids}`;
 }
 
 async function handleStatus() {
@@ -193,11 +261,12 @@ async function handleStatus() {
   const done = backlog.filter((t) => t.status === 'done').length;
   const blocked = backlog.filter((t) => t.status === 'blocked').length;
 
+  let state = null;
   let lastInfo = 'nenhuma execução registrada';
   if (fs.existsSync(STATE_FILE)) {
     try {
-      const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      lastInfo = `${state.lastTaskId ?? '-'} (${state.lastResult ?? '-'}) em ${state.lastRunAt ?? '-'}`;
+      state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+      lastInfo = `**${state.lastTaskId ?? '-'}** (${state.lastResult ?? '-'}) em ${formatLocalTimestamp(state.lastRunAt)}`;
     } catch {
       // ignora
     }
@@ -205,19 +274,37 @@ async function handleStatus() {
 
   const gate = loadReleaseGate();
   const batchSize = getBatchSize();
+  const activeStatus = formatActiveTaskStatus(state?.activeTask);
+  const nextPending = backlog.find((t) => t.status === 'pending') ?? null;
+  const activeLines = [];
+  if (activeStatus.active && activeStatus.text) {
+    activeLines.push(activeStatus.text);
+  } else {
+    activeLines.push('**Em andamento:** nenhuma');
+    if (nextPending && gate.status === 'idle') {
+      const cleanDesc = nextPending.description.replace(/`/g, '').replace(/\s+/g, ' ').trim();
+      const shortDesc = cleanDesc.length > 80 ? `${cleanDesc.slice(0, 77).trimEnd()}...` : cleanDesc;
+      activeLines.push(`**Próxima da fila:** **${nextPending.id}** — ${shortDesc}`);
+    }
+  }
+
   const quota = checkQuota();
+  const cleanQuotaReason = quota.reason.replace(/^Cota OK\s*/i, '').replace(/\.$/, '').trim();
   const quotaLine = quota.ok
-    ? `OK (${quota.reason})`
+    ? `OK ${cleanQuotaReason}`
     : `exit ${quota.exitCode}: ${quota.reason.split('\n')[0]}`;
 
   return [
-    'Busão RMR — Status',
-    `Branch: ${branch}`,
-    `Estado: ${paused ? 'PAUSADO' : 'ATIVO'}`,
+    '**Busão RMR — Status**',
+    '',
+    `**Branch:** \`${branch}\``,
+    `**Estado:** ${paused ? 'PAUSADO' : 'ATIVO'}`,
+    ...activeLines,
     formatReleaseGateStatusLine(gate, batchSize),
-    `Backlog: ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,
-    `Última execução: ${lastInfo}`,
-    `Cota: ${quotaLine}`,
+    '',
+    `**Backlog:** ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,
+    `**Última execução:** ${lastInfo}`,
+    `**Cota:** ${quotaLine}`,
   ].join('\n');
 }
 
@@ -258,13 +345,13 @@ async function handleCommand(rawText) {
 
     case '/pause':
       fs.writeFileSync(PAUSE_FILE, `${new Date().toISOString()}\n`, 'utf8');
-      return 'Automação pausada (.auto-loop.paused criado). Use /resume para retomar.';
+      return '**Automação pausada** (`.auto-loop.paused` criado).\n\nUse /resume para retomar.';
 
     case '/resume':
       if (fs.existsSync(PAUSE_FILE)) {
         fs.unlinkSync(PAUSE_FILE);
       }
-      return 'Automação retomada.';
+      return '**Automação retomada.**';
 
     case '/add':
     case '/top': {
@@ -290,20 +377,21 @@ async function handleCommand(rawText) {
         `chore(backlog): add ${result.taskId} via telegram`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Tarefa ${result.taskId} adicionada (${position === 'top' ? 'topo' : 'fim'})${suffix}.`;
+      return `Tarefa **${result.taskId}** adicionada (${position === 'top' ? 'topo' : 'fim'})${suffix}.`;
     }
 
     case '/propostas': {
       if (!fs.existsSync(PROPOSALS_FILE)) {
-        return 'PROPOSALS.md não encontrado.';
+        return '`PROPOSALS.md` não encontrado.';
       }
       const pending = parseProposals(fs.readFileSync(PROPOSALS_FILE, 'utf8')).filter((p) => p.status === 'pending');
       if (pending.length === 0) {
         return 'Nenhuma proposta aguardando aprovação. Use /pesquisar para gerar novas.';
       }
       return [
-        'Propostas pendentes:',
-        ...pending.map((p) => `• ${p.id}: ${p.text}`),
+        `**Propostas aguardando triagem (${pending.length}):**`,
+        '',
+        pending.map((p) => `• **${p.id}** — ${p.text}`).join('\n\n'),
         '',
         'Use /aprovar Pxx ou /descartar Pxx',
       ].join('\n');
@@ -331,7 +419,7 @@ async function handleCommand(rawText) {
         `chore(backlog): approve ${arg.toUpperCase()} as ${result.taskId}`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Proposta ${arg.toUpperCase()} aprovada e movida para o backlog como ${result.taskId}${suffix}.`;
+      return `Proposta **${arg.toUpperCase()}** aprovada e movida para o backlog como **${result.taskId}**${suffix}.`;
     }
 
     case '/descartar': {
@@ -354,7 +442,7 @@ async function handleCommand(rawText) {
         `chore(scout): discard proposal ${arg.toUpperCase()}`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Proposta ${arg.toUpperCase()} descartada${suffix}.`;
+      return `Proposta **${arg.toUpperCase()}** descartada${suffix}.`;
     }
 
     case '/pr': {
@@ -405,16 +493,25 @@ async function handleCommand(rawText) {
       if (!arg) {
         return 'Uso: /ask <pergunta>';
       }
+      const askModel = process.env.AUTO_ASK_MODEL || undefined;
       const run = runAgyPrompt({
-        prompt: `Responda de forma concisa em português (SOMENTE LEITURA, não altere arquivos):\n\n${arg}`,
+        prompt: buildAskPrompt(arg, collectAskContext()),
         cwd: REPO_ROOT,
         mode: 'readonly',
+        model: askModel,
         timeoutMs: 120_000,
       });
       if (!run.ok) {
         return `Erro ao consultar agy (exit ${run.exitCode}): ${(run.stderr || run.stdout).slice(0, 600)}`;
       }
-      return run.stdout.trim() || '(resposta vazia)';
+      const replyText = run.stdout.trim();
+      if (!replyText) {
+        console.error(
+          `[telegram-bot] /ask retornou stdout vazio (exit=${run.exitCode}, model=${askModel || 'default'})`
+        );
+        return 'Sem resposta textual do agy (provável bloqueio de ferramenta em modo headless). Tente reformular a pergunta ou use /status.';
+      }
+      return replyText;
     }
 
     default:
@@ -471,6 +568,8 @@ async function pollLoop() {
     }
   }
 }
+
+export { buildAskPrompt, collectAskContext, handleCommand };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   pollLoop();
