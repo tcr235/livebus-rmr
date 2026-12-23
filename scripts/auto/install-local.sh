@@ -139,11 +139,20 @@ else
   echo "[ok] Worktree já existe em $WORKTREE_DIR."
 fi
 
-# Linka o banco GTFS local (se existir no repo principal e não no worktree)
-if [[ -f "$REPO_ROOT/assets/db/rmr-transit.db" && ! -e "$WORKTREE_DIR/assets/db/rmr-transit.db" ]]; then
+# Vincula o banco GTFS local como hardlink (0 bytes extras, mas arquivo real dentro do worktree para o Metro/AssetRegistry)
+if [[ -f "$REPO_ROOT/assets/db/rmr-transit.db" ]]; then
   mkdir -p "$WORKTREE_DIR/assets/db"
-  ln -s "$REPO_ROOT/assets/db/rmr-transit.db" "$WORKTREE_DIR/assets/db/rmr-transit.db"
-  echo "[ok] Symlink de assets/db/rmr-transit.db criado no worktree."
+  if [[ -L "$WORKTREE_DIR/assets/db/rmr-transit.db" ]]; then
+    rm -f "$WORKTREE_DIR/assets/db/rmr-transit.db"
+  fi
+  if [[ ! -f "$WORKTREE_DIR/assets/db/rmr-transit.db" ]]; then
+    if ln "$REPO_ROOT/assets/db/rmr-transit.db" "$WORKTREE_DIR/assets/db/rmr-transit.db" 2>/dev/null; then
+      echo "[ok] Hardlink de assets/db/rmr-transit.db criado no worktree."
+    else
+      cp "$REPO_ROOT/assets/db/rmr-transit.db" "$WORKTREE_DIR/assets/db/rmr-transit.db"
+      echo "[ok] Cópia de assets/db/rmr-transit.db criada no worktree."
+    fi
+  fi
 fi
 
 # 4) Instala templates systemd em ~/.config/systemd/user/ (sem ativar)
