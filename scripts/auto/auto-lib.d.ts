@@ -12,6 +12,7 @@ export interface AgyCapabilities {
   hasModelFlag: boolean;
   hasEffortFlag: boolean;
   hasOutputFormatFlag: boolean;
+  hasJsonSchemaFlag: boolean;
   hasUsageSubcommand: boolean;
   hasJsonFlag: boolean;
 }
@@ -86,7 +87,26 @@ export interface ProposalItem {
   rawLine: string;
 }
 
+export interface AgyRunResult {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  isQuotaError?: boolean;
+  commandUsed?: string | null;
+}
+
+export interface ReviewerRetryResult {
+  ok: boolean;
+  isQuotaError: boolean;
+  attempts: number;
+  value?: ReviewerDecision;
+  reason?: string;
+  lastRun: AgyRunResult | null;
+}
+
 export const PROTECTED_BRANCHES: Set<string>;
+export const REVIEWER_JSON_SCHEMA: Record<string, unknown>;
 export function chunkTelegramMessage(text: string, maxLen?: number): string[];
 export function parseEnvContent(content: string): Record<string, string>;
 export function validateAutomationBranch(
@@ -100,8 +120,18 @@ export function evaluateQuota(
   thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
 ): QuotaEvaluation;
 export function isQuotaErrorText(text: string): boolean;
-export function extractJsonObject(rawOutput: string): Record<string, unknown> | null;
+export function extractAllJsonObjects(rawOutput: string): Record<string, unknown>[];
+export function extractJsonObject(
+  rawOutput: string,
+  predicate?: (obj: Record<string, unknown>) => boolean
+): Record<string, unknown> | null;
 export function parseReviewerOutput(rawOutput: string): ReviewerParseResult;
+export function formatFailureSnippet(stdout: string, stderr: string, maxChars?: number): string;
+export function runReviewerWithRetry(options: {
+  invokeReviewer: (ctx: { attempt: number; strictRetry: boolean }) => Promise<AgyRunResult> | AgyRunResult;
+  parseOutput?: (rawOutput: string) => ReviewerParseResult;
+  onRetry?: (ctx: { attempt: number; run: AgyRunResult; reason: string }) => Promise<void> | void;
+}): Promise<ReviewerRetryResult>;
 export function parseScoutOutput(rawOutput: string): ScoutParseResult;
 export function parseBacklogTasks(markdown: string): BacklogTask[];
 export function getNextPendingTask(markdown: string): BacklogTask | null;

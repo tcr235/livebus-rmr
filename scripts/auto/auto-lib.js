@@ -133,10 +133,23 @@ function detectAgyCapabilities(helpText) {
     hasModelFlag: /--model\b/.test(text),
     hasEffortFlag: /--effort\b/.test(text),
     hasOutputFormatFlag: /--output-format\b/.test(text),
+    hasJsonSchemaFlag: /--json-schema\b/.test(text),
     hasUsageSubcommand: /(?:^|\s)usage(?:\s|$)/m.test(text),
     hasJsonFlag: /--json\b/.test(text),
   };
 }
+
+const REVIEWER_JSON_SCHEMA = {
+  type: 'object',
+  required: ['decision', 'commitMessage', 'summary', 'capabilityAdded', 'issues'],
+  properties: {
+    decision: { type: 'string', enum: ['APPROVE', 'REQUEST_CHANGES'] },
+    commitMessage: { type: 'string' },
+    summary: { type: 'string' },
+    capabilityAdded: { type: ['string', 'null'] },
+    issues: { type: 'array', items: { type: 'string' } },
+  },
+};
 
 /**
  * Converte fração (0..1) ou percentual (0..100) em percentual arredondado [0, 100].
@@ -425,76 +438,206 @@ function isQuotaErrorText(text) {
 }
 
 /**
- * Extrai o primeiro objeto JSON válido de texto puro, bloco ```json``` ou texto com prosa.
- * @param {string} rawOutput
+ * Percorre texto procurando todos os blocos `{ ... }` balanceados que sejam JSON válidos.
+ * Diferente de parar no primeiro `{`, continua avançando quando um bloco `{...}` não é JSON.
+ * @param {string} text
+ * @returns {Record<string, unknown>[]}
  */
-function extractJsonObject(rawOutput) {
-  const raw = String(rawOutput ?? '').trim();
-  if (!raw) {
-    return null;
-  }
+function scanBalancedJsonObjects(text) {
+  const results = [];
+  const raw = String(text ?? '');
+  let idx = raw.indexOf('{');
 
-  try {
-    const direct = JSON.parse(raw);
-    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
-      return direct;
-    }
-  } catch {
-    // tenta extrair bloco cercado por markdown ou chaves balanceadas
-  }
+  while (idx !== -1) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let matchedEnd = -1;
 
-  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch && fenceMatch[1]) {
-    try {
-      const fenced = JSON.parse(fenceMatch[1].trim());
-      if (fenced && typeof fenced === 'object' && !Array.isArray(fenced)) {
-        return fenced;
+    for (let i = idx; i < raw.length; i += 1) {
+      const ch = raw[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
       }
-    } catch {
-      // continua para extração por chaves
-    }
-  }
-
-  const start = raw.indexOf('{');
-  if (start === -1) {
-    return null;
-  }
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        const candidate = raw.slice(start, i + 1);
-        try {
-          const parsed = JSON.parse(candidate);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed;
-          }
-        } catch {
-          return null;
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          matchedEnd = i;
+          break;
         }
       }
     }
+
+    if (matchedEnd !== -1) {
+      const candidate = raw.slice(idx, matchedEnd + 1);
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          results.push(parsed);
+          idx = raw.indexOf('{', matchedEnd + 1);
+          continue;
+        }
+      } catch {
+        // não é JSON válido; continua buscando a partir do próximo '{'
+      }
+    }
+    idx = raw.indexOf('{', idx + 1);
   }
-  return null;
+
+  return results;
+}
+
+/**
+ * Coleta recursivamente objetos JSON dentro de texto bruto, envelopes JSON/NDJSON do `agy`,
+ * blocos markdown cercados (` ```json ... ``` `) e varredura balanceada de chaves.
+ * @param {string} rawOutput
+ * @returns {Record<string, unknown>[]}
+ */
+function extractAllJsonObjects(rawOutput) {
+  const collected = [];
+  const visitedStrings = new Set();
+
+  function collectFromValue(value, depth) {
+    if (depth > 4 || value === null || value === undefined) {
+      return;
+    }
+    if (typeof value === 'string') {
+      collectFromText(value, depth + 1);
+      return;
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) {
+      return;
+    }
+
+    // Prioriza campos de envelope conhecidos do agy (ex.: structured_output antes do wrapper externo)
+    const obj = value;
+    if (obj.structured_output !== undefined) {
+      collectFromValue(obj.structured_output, depth + 1);
+    }
+    if (obj.response !== undefined) {
+      collectFromValue(obj.response, depth + 1);
+    }
+    if (obj.result !== undefined) {
+      collectFromValue(obj.result, depth + 1);
+    }
+    if (obj.output !== undefined) {
+      collectFromValue(obj.output, depth + 1);
+    }
+    if (obj.text !== undefined) {
+      collectFromValue(obj.text, depth + 1);
+    }
+    if (obj.message && typeof obj.message === 'object' && obj.message.content !== undefined) {
+      collectFromValue(obj.message.content, depth + 1);
+    }
+    if (obj.command && typeof obj.command === 'object' && obj.command.data !== undefined) {
+      collectFromValue(obj.command.data, depth + 1);
+    }
+
+    collected.push(obj);
+  }
+
+  function collectFromText(input, depth) {
+    const raw = String(input ?? '').trim();
+    if (!raw || depth > 4 || visitedStrings.has(raw)) {
+      return;
+    }
+    visitedStrings.add(raw);
+
+    // 1) JSON direto (com desembrulhamento de envelope)
+    try {
+      const direct = JSON.parse(raw);
+      if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+        collectFromValue(direct, depth);
+        return;
+      }
+    } catch {
+      // continua para NDJSON, fences e varredura balanceada
+    }
+
+    // 2) NDJSON (stream-json): tenta linhas de trás pra frente (resultado final primeiro)
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('{') && l.endsWith('}'));
+    if (lines.length > 1) {
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        try {
+          const lineObj = JSON.parse(lines[i]);
+          if (lineObj && typeof lineObj === 'object' && !Array.isArray(lineObj)) {
+            collectFromValue(lineObj, depth + 1);
+          }
+        } catch {
+          // ignora linha NDJSON inválida
+        }
+      }
+    }
+
+    // 3) Todos os blocos cercados ```json ... ``` ou ``` ... ```
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+    let fenceMatch;
+    while ((fenceMatch = fenceRe.exec(raw)) !== null) {
+      const inner = (fenceMatch[1] ?? '').trim();
+      if (!inner || !inner.includes('{')) {
+        continue;
+      }
+      try {
+        const fenced = JSON.parse(inner);
+        if (fenced && typeof fenced === 'object' && !Array.isArray(fenced)) {
+          collectFromValue(fenced, depth + 1);
+          continue;
+        }
+      } catch {
+        // tenta varredura balanceada dentro do bloco cercado
+      }
+      for (const found of scanBalancedJsonObjects(inner)) {
+        collectFromValue(found, depth + 1);
+      }
+    }
+
+    // 4) Varredura balanceada de todos os objetos `{ ... }` no texto completo
+    for (const found of scanBalancedJsonObjects(raw)) {
+      collectFromValue(found, depth + 1);
+    }
+  }
+
+  collectFromText(rawOutput, 0);
+  return collected;
+}
+
+/**
+ * Extrai um objeto JSON válido de texto puro, envelopes JSON/NDJSON, blocos ```json```
+ * ou texto com prosa. Quando `predicate` é informado, retorna o primeiro candidato que satisfaz o filtro.
+ * @param {string} rawOutput
+ * @param {(obj: Record<string, unknown>) => boolean} [predicate]
+ */
+function extractJsonObject(rawOutput, predicate) {
+  const candidates = extractAllJsonObjects(rawOutput);
+  if (candidates.length === 0) {
+    return null;
+  }
+  if (typeof predicate === 'function') {
+    return candidates.find((candidate) => predicate(candidate)) ?? null;
+  }
+  return candidates[0];
+}
+
+function isValidReviewerDecisionValue(val) {
+  if (typeof val !== 'string') {
+    return false;
+  }
+  const normalized = val.trim().toUpperCase();
+  return normalized === 'APPROVE' || normalized === 'REQUEST_CHANGES';
 }
 
 /**
@@ -502,7 +645,14 @@ function extractJsonObject(rawOutput) {
  * @param {string} rawOutput
  */
 function parseReviewerOutput(rawOutput) {
-  const obj = extractJsonObject(rawOutput);
+  const candidates = extractAllJsonObjects(rawOutput);
+  if (candidates.length === 0) {
+    return { ok: false, reason: 'JSON estruturado não encontrado na resposta do Reviewer.' };
+  }
+
+  const validObj = candidates.find((candidate) => isValidReviewerDecisionValue(candidate.decision));
+  const obj = validObj ?? candidates.find((candidate) => Object.prototype.hasOwnProperty.call(candidate, 'decision'));
+
   if (!obj) {
     return { ok: false, reason: 'JSON estruturado não encontrado na resposta do Reviewer.' };
   }
@@ -542,6 +692,78 @@ function parseReviewerOutput(rawOutput) {
       capabilityAdded,
       issues,
     },
+  };
+}
+
+/**
+ * Sanitiza e resume os últimos caracteres de stderr/stdout para log de diagnóstico.
+ * @param {string} stdout
+ * @param {string} stderr
+ * @param {number} [maxChars=500]
+ */
+function formatFailureSnippet(stdout, stderr, maxChars = 500) {
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 500;
+  const clean = (value) =>
+    String(value ?? '')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .replace(/\r\n/g, '\n')
+      .trim();
+
+  const stderrTail = clean(stderr).slice(-limit);
+  const stdoutTail = clean(stdout).slice(-limit);
+  const parts = [];
+  if (stderrTail) {
+    parts.push(`stderr: ${stderrTail}`);
+  }
+  if (stdoutTail) {
+    parts.push(`stdout: ${stdoutTail}`);
+  }
+  return parts.length > 0 ? parts.join(' | ') : '(stdout e stderr vazios)';
+}
+
+/**
+ * Executa o Reviewer com 1 retry barato imediato caso a resposta venha sem JSON válido
+ * (sem reexecutar o Builder nem desperdiçar portões verdes).
+ */
+async function runReviewerWithRetry({ invokeReviewer, parseOutput = parseReviewerOutput, onRetry }) {
+  let lastRun = null;
+  let lastReason = 'Erro desconhecido ao executar Reviewer.';
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const run = await invokeReviewer({ attempt, strictRetry: attempt === 2 });
+    lastRun = run;
+
+    if (run?.isQuotaError) {
+      return { ok: false, isQuotaError: true, attempts: attempt, reason: 'Cota esgotada.', lastRun: run };
+    }
+
+    if (run?.ok) {
+      const parsed = parseOutput(run.stdout);
+      if (parsed.ok) {
+        return {
+          ok: true,
+          isQuotaError: false,
+          attempts: attempt,
+          value: parsed.value,
+          lastRun: run,
+        };
+      }
+      lastReason = `Resposta inválida do Reviewer: ${parsed.reason}`;
+    } else {
+      lastReason = `Reviewer falhou (exit ${run?.exitCode ?? 'unknown'}).`;
+    }
+
+    if (attempt === 1 && typeof onRetry === 'function') {
+      await onRetry({ attempt, run, reason: lastReason });
+    }
+  }
+
+  return {
+    ok: false,
+    isQuotaError: false,
+    attempts: 2,
+    reason: lastReason,
+    lastRun,
   };
 }
 
@@ -876,8 +1098,12 @@ module.exports = {
   parseQuotaOutput,
   evaluateQuota,
   isQuotaErrorText,
+  REVIEWER_JSON_SCHEMA,
+  extractAllJsonObjects,
   extractJsonObject,
   parseReviewerOutput,
+  formatFailureSnippet,
+  runReviewerWithRetry,
   parseScoutOutput,
   parseBacklogTasks,
   getNextPendingTask,
