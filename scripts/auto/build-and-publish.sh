@@ -55,6 +55,7 @@ BUILD_LOG="$WORKDIR/AUTONOMOUS_BUILD.log"
 BUILD_MODE="${AUTO_BUILD_MODE:-eas}"
 EAS_PROFILE="${AUTO_EAS_PROFILE:-preview}"
 GRADLE_MAX_WORKERS="${AUTO_GRADLE_MAX_WORKERS:-4}"
+ANDROID_MINIFY="${AUTO_ANDROID_MINIFY:-false}"
 CURRENT_STEP="init"
 TRAP_NOTIFIED=0
 
@@ -136,7 +137,7 @@ fi
 
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 echo "[build] $(date -Is) Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)"
-echo "[build] ANDROID_HOME=$ANDROID_HOME | JAVA_HOME=${JAVA_HOME:-unset} | NODE=$NODE_BIN ($("$NODE_BIN" -v)) | WORKERS=$GRADLE_MAX_WORKERS"
+echo "[build] ANDROID_HOME=$ANDROID_HOME | JAVA_HOME=${JAVA_HOME:-unset} | NODE=$NODE_BIN ($("$NODE_BIN" -v)) | WORKERS=$GRADLE_MAX_WORKERS | MINIFY=$ANDROID_MINIFY"
 notify "[Busão RMR] Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)..."
 
 case "$BUILD_MODE" in
@@ -190,10 +191,10 @@ Download/detalhes: $BUILD_URL"
     fi
 
     CURRENT_STEP="gradle"
-    echo "[build] $(date -Is) Executando Gradle assembleRelease (--no-daemon --max-workers=$GRADLE_MAX_WORKERS)..."
+    echo "[build] $(date -Is) Executando Gradle assembleRelease (--no-daemon --max-workers=$GRADLE_MAX_WORKERS, minify=$ANDROID_MINIFY)..."
     (
       cd android
-      ./gradlew assembleRelease --no-daemon --max-workers="$GRADLE_MAX_WORKERS" -PreactNativeArchitectures=arm64-v8a
+      ./gradlew assembleRelease --no-daemon --max-workers="$GRADLE_MAX_WORKERS" -PreactNativeArchitectures=arm64-v8a -Pandroid.enableMinifyInReleaseBuilds="$ANDROID_MINIFY"
     )
 
     CURRENT_STEP="apk-check"
