@@ -1,4 +1,4 @@
-# Capacidades Atuais — Busão RMR (`com.busaormr.app`)
+# Capacidades Atuais — Busão RMR (`com.livebusrmr.app`)
 
 Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE) para economia de contexto na automação local.
 

@@ -1,4 +1,4 @@
-package com.busaormr.app.livetracking
+package com.livebusrmr.app.livetracking
 
 import android.app.Activity
 import android.app.PictureInPictureParams

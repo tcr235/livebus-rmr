@@ -1,4 +1,4 @@
-appId: com.busaormr.app
+appId: com.livebusrmr.app
 ---
 - launchApp:
     clearState: true

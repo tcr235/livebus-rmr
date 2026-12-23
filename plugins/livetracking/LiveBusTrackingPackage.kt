@@ -1,4 +1,4 @@
-package com.busaormr.app.livetracking
+package com.livebusrmr.app.livetracking
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule

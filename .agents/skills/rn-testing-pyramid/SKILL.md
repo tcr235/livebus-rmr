@@ -24,7 +24,7 @@ description: Use ao configurar Jest/RNTL no Expo, escrever testes unitários, cr
 - Exemplo de estrutura esperada em um fluxo:
 
 ```yaml
-appId: com.busaormr.app
+appId: com.livebusrmr.app
 ---
 - launchApp:
     clearState: true
