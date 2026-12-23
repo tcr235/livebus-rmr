@@ -16,20 +16,25 @@ if [[ -z "${JAVA_HOME:-}" && -d "/usr/lib/jvm/java-17-openjdk-amd64" ]]; then
   export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
 fi
 
-# Garante Node v22+, JAVA_HOME, pnpm, gh e Android SDK no PATH
+# Garante Node v22+, JAVA_HOME, pnpm, gh e Android SDK no PATH (Node 22 SEMPRE antes de /usr/bin)
 JAVA_PATH_PREFIX=""
 if [[ -n "${JAVA_HOME:-}" && -d "$JAVA_HOME/bin" ]]; then
   JAVA_PATH_PREFIX="$JAVA_HOME/bin:"
 fi
-NVM_NODE22="$(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name 'v22*' 2>/dev/null | sort -V | tail -n 1 || true)"
-if [[ -n "$NVM_NODE22" && -x "$NVM_NODE22/bin/node" ]]; then
-  export PATH="$NVM_NODE22/bin:$PATH"
+NODE_DIR=""
+if [[ -n "${AUTO_NODE_BIN:-}" && -x "$AUTO_NODE_BIN" ]]; then
+  NODE_DIR="$(dirname "$AUTO_NODE_BIN")"
+else
+  NVM_NODE22="$(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name 'v22*' 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [[ -n "$NVM_NODE22" && -x "$NVM_NODE22/bin/node" ]]; then
+    NODE_DIR="$NVM_NODE22/bin"
+  fi
 fi
 GH_EXTRA_DIR=""
 if [[ -n "${AUTO_GH_BIN:-}" && -x "$AUTO_GH_BIN" ]]; then
   GH_EXTRA_DIR="$(dirname "$AUTO_GH_BIN"):"
 fi
-export PATH="${JAVA_PATH_PREFIX}${GH_EXTRA_DIR}$HOME/.local/share/pnpm:$HOME/.local/bin:$ANDROID_HOME/platform-tools:/usr/local/bin:/usr/bin:/bin:$PATH"
+export PATH="${NODE_DIR:+$NODE_DIR:}${JAVA_PATH_PREFIX}$HOME/.local/share/pnpm:$HOME/.local/bin:$ANDROID_HOME/platform-tools:${GH_EXTRA_DIR}$PATH:/usr/local/bin:/usr/bin:/bin"
 
 WORKDIR="${AUTO_WORKDIR:-$(pwd)}"
 cd "$WORKDIR"

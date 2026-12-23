@@ -161,6 +161,7 @@ export function extractJsonObject(
 ): Record<string, unknown> | null;
 export function parseReviewerOutput(rawOutput: string): ReviewerParseResult;
 export function formatFailureSnippet(stdout: string, stderr: string, maxChars?: number): string;
+export function extractGateFailureSummary(errorOutput: string, maxChars?: number): string;
 export function runReviewerWithRetry(options: {
   invokeReviewer: (ctx: { attempt: number; strictRetry: boolean }) => Promise<AgyRunResult> | AgyRunResult;
   parseOutput?: (rawOutput: string) => ReviewerParseResult;

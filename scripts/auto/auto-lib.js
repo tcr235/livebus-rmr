@@ -814,6 +814,46 @@ function formatFailureSnippet(stdout, stderr, maxChars = 500) {
 }
 
 /**
+ * Extrai a parte mais informativa da falha de um portão determinístico
+ * (priorizando `Summary of all failing tests`, `FAIL ` ou `error TS`),
+ * evitando exibir apenas o cabeçalho e linhas `PASS`.
+ * @param {string} errorOutput
+ * @param {number} [maxChars=600]
+ * @returns {string}
+ */
+function extractGateFailureSummary(errorOutput, maxChars = 600) {
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 600;
+  const raw = String(errorOutput ?? '').replace(/\r\n/g, '\n').trim();
+  if (!raw) {
+    return '(sem saída de erro)';
+  }
+
+  const firstNewline = raw.indexOf('\n');
+  const header = firstNewline === -1 ? raw : raw.slice(0, firstNewline).trim();
+  const body = firstNewline === -1 ? '' : raw.slice(firstNewline + 1).trim();
+
+  if (!body || raw.length <= limit) {
+    return raw.slice(0, limit);
+  }
+
+  const markers = [
+    body.indexOf('Summary of all failing tests'),
+    body.search(/^FAIL\s+/m),
+    body.search(/error TS\d+:/),
+    body.search(/\bSIGSEGV\b|\bELIFECYCLE\b|Error:/),
+  ].filter((idx) => idx >= 0);
+
+  const bestIdx = markers.length > 0 ? Math.min(...markers) : -1;
+  const budget = Math.max(80, limit - header.length - 1);
+  const excerpt =
+    bestIdx >= 0
+      ? body.slice(bestIdx, bestIdx + budget).trim()
+      : body.slice(-budget).trim();
+
+  return `${header}\n${excerpt}`.slice(0, limit);
+}
+
+/**
  * Executa o Reviewer com 1 retry barato imediato caso a resposta venha sem JSON válido
  * (sem reexecutar o Builder nem desperdiçar portões verdes).
  */
@@ -944,7 +984,8 @@ function updateTaskStatus(markdown, taskId, newStatus, note) {
   for (let i = 0; i < lines.length; i += 1) {
     const match = lines[i].match(TASK_LINE_RE);
     if (match && match[2].toUpperCase() === String(taskId).toUpperCase()) {
-      const suffix = note && String(note).trim() ? ` _(nota: ${String(note).trim()})_` : '';
+      const cleanNote = note && String(note).replace(/\s+/g, ' ').trim();
+      const suffix = cleanNote ? ` _(nota: ${cleanNote})_` : '';
       const rawTitlePrefix = match[3] ? match[3].replace(/:\s*$/, '').trim() : null;
       const body = match[4].trim();
       lines[i] = rawTitlePrefix
@@ -1413,6 +1454,7 @@ module.exports = {
   extractJsonObject,
   parseReviewerOutput,
   formatFailureSnippet,
+  extractGateFailureSummary,
   runReviewerWithRetry,
   parseScoutOutput,
   parseBacklogTasks,
