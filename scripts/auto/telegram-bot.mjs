@@ -7,6 +7,7 @@ import {
   addBacklogTask,
   approveProposal,
   discardProposal,
+  formatActiveTaskStatus,
   parseBacklogTasks,
   parseProposals,
   parseTelegramCommand,
@@ -260,10 +261,11 @@ async function handleStatus() {
   const done = backlog.filter((t) => t.status === 'done').length;
   const blocked = backlog.filter((t) => t.status === 'blocked').length;
 
+  let state = null;
   let lastInfo = 'nenhuma execução registrada';
   if (fs.existsSync(STATE_FILE)) {
     try {
-      const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+      state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
       lastInfo = `**${state.lastTaskId ?? '-'}** (${state.lastResult ?? '-'}) em ${formatLocalTimestamp(state.lastRunAt)}`;
     } catch {
       // ignora
@@ -272,6 +274,20 @@ async function handleStatus() {
 
   const gate = loadReleaseGate();
   const batchSize = getBatchSize();
+  const activeStatus = formatActiveTaskStatus(state?.activeTask);
+  const nextPending = backlog.find((t) => t.status === 'pending') ?? null;
+  const activeLines = [];
+  if (activeStatus.active && activeStatus.text) {
+    activeLines.push(activeStatus.text);
+  } else {
+    activeLines.push('**Em andamento:** nenhuma');
+    if (nextPending && gate.status === 'idle') {
+      const cleanDesc = nextPending.description.replace(/`/g, '').replace(/\s+/g, ' ').trim();
+      const shortDesc = cleanDesc.length > 80 ? `${cleanDesc.slice(0, 77).trimEnd()}...` : cleanDesc;
+      activeLines.push(`**Próxima da fila:** **${nextPending.id}** — ${shortDesc}`);
+    }
+  }
+
   const quota = checkQuota();
   const cleanQuotaReason = quota.reason.replace(/^Cota OK\s*/i, '').replace(/\.$/, '').trim();
   const quotaLine = quota.ok
@@ -283,6 +299,7 @@ async function handleStatus() {
     '',
     `**Branch:** \`${branch}\``,
     `**Estado:** ${paused ? 'PAUSADO' : 'ATIVO'}`,
+    ...activeLines,
     formatReleaseGateStatusLine(gate, batchSize),
     '',
     `**Backlog:** ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,

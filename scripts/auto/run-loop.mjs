@@ -105,6 +105,8 @@ function restoreControlFiles() {
   }
 }
 
+let activeStateRef = null;
+
 function loadState() {
   try {
     if (fs.existsSync(STATE_FILE)) {
@@ -114,21 +116,59 @@ function loadState() {
         lastRunAt: parsed?.lastRunAt ?? null,
         lastTaskId: parsed?.lastTaskId ?? null,
         lastResult: parsed?.lastResult ?? null,
+        activeTask: parsed?.activeTask ?? null,
       };
     }
   } catch {
     // ignora estado corrompido
   }
-  return { attemptsByTask: {}, lastRunAt: null, lastTaskId: null, lastResult: null };
+  return { attemptsByTask: {}, lastRunAt: null, lastTaskId: null, lastResult: null, activeTask: null };
 }
 
 function saveState(state) {
   try {
-    fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    const tmpFile = `${STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmpFile, STATE_FILE);
   } catch {
     // ignora erro de persistência
   }
 }
+
+function setActiveTaskStage(state, task, stage) {
+  const nowIso = new Date().toISOString();
+  const startedAt =
+    state.activeTask?.id === task.id && state.activeTask?.pid === process.pid && state.activeTask?.startedAt
+      ? state.activeTask.startedAt
+      : nowIso;
+  state.activeTask = {
+    id: task.id,
+    description: task.description,
+    stage,
+    pid: process.pid,
+    startedAt,
+    updatedAt: nowIso,
+  };
+  activeStateRef = state;
+  saveState(state);
+}
+
+function clearActiveTask(state) {
+  if (state) {
+    state.activeTask = null;
+    saveState(state);
+  }
+  if (activeStateRef === state) {
+    activeStateRef = null;
+  }
+}
+
+process.on('exit', () => {
+  if (activeStateRef?.activeTask?.pid === process.pid) {
+    activeStateRef.activeTask = null;
+    saveState(activeStateRef);
+  }
+});
 
 function runDeterministicGate() {
   const commands = [
@@ -290,7 +330,7 @@ async function handleTaskFailure(task, reason, state) {
   state.lastRunAt = new Date().toISOString();
   state.lastTaskId = task.id;
   state.lastResult = `failure_${attempts}`;
-  saveState(state);
+  clearActiveTask(state);
 
   appendLog(`[falha] ${task.id} (tentativa ${attempts}/${MAX_FAILURES_PER_TASK}): ${reason}`);
 
@@ -385,6 +425,7 @@ async function runLoop() {
   const agentsMd = fs.existsSync(AGENTS_FILE) ? fs.readFileSync(AGENTS_FILE, 'utf8') : '';
 
   // 1) Agente 2 — Builder
+  setActiveTaskStage(state, task, 'Builder');
   let builderRun = runAgyPrompt({
     prompt: buildBuilderPrompt(task),
     cwd: REPO_ROOT,
@@ -394,6 +435,7 @@ async function runLoop() {
 
   if (builderRun.isQuotaError) {
     revertWorktree();
+    clearActiveTask(state);
     appendLog(`[loop] Cota esgotada durante Builder em ${task.id}. Worktree revertido sem contar falha.`);
     await sendTelegram(
       `**Busão RMR — Cota esgotada durante ${task.id}**\n\nWorktree revertido sem contar falha. Retomarei após o reset.`
@@ -406,9 +448,11 @@ async function runLoop() {
   }
 
   // 2) Portão determinístico (com 1 turno de reparo automático)
+  setActiveTaskStage(state, task, 'Portão de testes');
   let gate = runDeterministicGate();
   if (!gate.ok) {
     appendLog(`[loop] Portão falhou em ${task.id}. Acionando 1 turno de reparo no Builder.`);
+    setActiveTaskStage(state, task, 'Reparo do Builder');
     builderRun = runAgyPrompt({
       prompt: buildBuilderPrompt(task, `Os testes/verificações falharam:\n${gate.errorOutput}`),
       cwd: REPO_ROOT,
@@ -417,9 +461,11 @@ async function runLoop() {
     restoreControlFiles();
     if (builderRun.isQuotaError) {
       revertWorktree();
+      clearActiveTask(state);
       appendLog(`[loop] Cota esgotada durante reparo de ${task.id}. Worktree revertido sem contar falha.`);
       process.exit(0);
     }
+    setActiveTaskStage(state, task, 'Portão de testes (pós-reparo)');
     gate = runDeterministicGate();
     if (!gate.ok) {
       await handleTaskFailure(
@@ -440,6 +486,7 @@ async function runLoop() {
       process.exit(1);
     }
 
+    setActiveTaskStage(state, task, 'Reviewer');
     const reviewAttempt = await runReviewerWithRetry({
       invokeReviewer: ({ strictRetry }) =>
         runAgyPrompt({
@@ -460,6 +507,7 @@ async function runLoop() {
 
     if (reviewAttempt.isQuotaError) {
       revertWorktree();
+      clearActiveTask(state);
       appendLog(`[loop] Cota esgotada durante Reviewer em ${task.id}. Worktree revertido sem contar falha.`);
       process.exit(0);
     }
@@ -491,6 +539,7 @@ async function runLoop() {
     }
 
     appendLog(`[loop] Reviewer pediu ajustes em ${task.id}: ${review.issues.join('; ')}`);
+    setActiveTaskStage(state, task, 'Ajuste pós-Reviewer');
     const fixRun = runAgyPrompt({
       prompt: buildBuilderPrompt(
         task,
@@ -502,9 +551,11 @@ async function runLoop() {
     restoreControlFiles();
     if (fixRun.isQuotaError) {
       revertWorktree();
+      clearActiveTask(state);
       appendLog(`[loop] Cota esgotada durante ajuste de ${task.id}. Worktree revertido sem contar falha.`);
       process.exit(0);
     }
+    setActiveTaskStage(state, task, 'Portão de testes (pós-Reviewer)');
     gate = runDeterministicGate();
     if (!gate.ok) {
       await handleTaskFailure(
@@ -517,6 +568,7 @@ async function runLoop() {
   }
 
   // 4) Aprovação: atualizar backlog + capabilities + commit + notificação
+  setActiveTaskStage(state, task, 'Commit / Release Gate');
   await withFileLock(MD_LOCK_FILE, async () => {
     const latestBacklog = fs.readFileSync(BACKLOG_FILE, 'utf8');
     const updated = updateTaskStatus(latestBacklog, task.id, 'done');
@@ -548,7 +600,7 @@ async function runLoop() {
   state.lastRunAt = new Date().toISOString();
   state.lastTaskId = task.id;
   state.lastResult = 'approved';
-  saveState(state);
+  clearActiveTask(state);
 
   appendLog(`[ok] ${task.id} concluída e commitada (${commitSha.slice(0, 7)}): ${commitMsg}`);
 

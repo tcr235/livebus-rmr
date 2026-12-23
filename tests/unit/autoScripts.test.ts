@@ -12,6 +12,7 @@ import {
   escapeTelegramHtml,
   evaluateQuota,
   extractGateFailureSummary,
+  formatActiveTaskStatus,
   formatFailureSnippet,
   formatTelegramHtml,
   getNextPendingTask,
@@ -681,6 +682,50 @@ Flags:
       expect(html).toContain('<pre>if (a &lt; b &amp;&amp; c &gt; d) console.log("ok");</pre>');
       expect(escapeTelegramHtml('a < b & c > d')).toBe('a &lt; b &amp; c &gt; d');
       expect(formatTelegramHtml('')).toBe('');
+    });
+  });
+
+  describe('formatActiveTaskStatus', () => {
+    it('formata task ativa com etapa, tempo decorrido e descrição truncada', () => {
+      const nowMs = new Date('2026-12-23T20:15:00Z').getTime();
+      const longDesc = 'Implementar resiliência de rede com `AbortController`, timeout explícito e cache LRU completo para todas as chamadas HTTP.';
+      const res = formatActiveTaskStatus(
+        {
+          id: 'T07',
+          description: longDesc,
+          stage: 'Builder',
+          pid: 12345,
+          startedAt: '2026-12-23T20:03:00Z',
+        },
+        { isPidAlive: () => true, nowMs, maxDescLen: 80 }
+      );
+      expect(res.active).toBe(true);
+      expect(res.text).toContain('**Em andamento:** **T07** — Builder (há 12 min)');
+      expect(res.text).toContain('AbortController');
+      expect(res.text).not.toContain('`');
+      expect(res.text?.endsWith('...')).toBe(true);
+
+      const hoursRes = formatActiveTaskStatus(
+        {
+          id: 'T08',
+          description: 'Curta',
+          stage: 'Reviewer',
+          pid: 12345,
+          startedAt: '2026-12-23T19:00:00Z',
+        },
+        { isPidAlive: () => true, nowMs }
+      );
+      expect(hoursRes.text).toContain('(há 1h 15min)');
+    });
+
+    it('ignora task ausente ou com PID encerrado (estado obsoleto)', () => {
+      expect(formatActiveTaskStatus(null)).toEqual({ active: false, text: null });
+      expect(
+        formatActiveTaskStatus(
+          { id: 'T07', pid: 99999, stage: 'Builder' },
+          { isPidAlive: () => false }
+        )
+      ).toEqual({ active: false, text: null });
     });
   });
 });

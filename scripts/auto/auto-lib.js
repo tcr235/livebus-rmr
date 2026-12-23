@@ -66,6 +66,68 @@ function formatTelegramHtml(text) {
   return work;
 }
 
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+/**
+ * Formata a task atualmente em execução (a partir de `.auto-loop-state.json`)
+ * validando se o PID do loop ainda está vivo para nunca exibir estado fantasma.
+ * @param {object | null | undefined} activeTask
+ * @param {{ isPidAlive?: (pid: number) => boolean; nowMs?: number; maxDescLen?: number }} [options]
+ * @returns {{ active: boolean; text: string | null }}
+ */
+function formatActiveTaskStatus(activeTask, options = {}) {
+  if (!activeTask || typeof activeTask !== 'object' || !activeTask.id) {
+    return { active: false, text: null };
+  }
+  const isPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : defaultIsPidAlive;
+  if (!isPidAlive(Number(activeTask.pid))) {
+    return { active: false, text: null };
+  }
+
+  const nowMs = Number.isFinite(options.nowMs) ? Number(options.nowMs) : Date.now();
+  const maxDescLen = Number.isFinite(options.maxDescLen) && options.maxDescLen > 0 ? Math.floor(options.maxDescLen) : 100;
+
+  let elapsed = '';
+  if (activeTask.startedAt) {
+    const startedMs = new Date(activeTask.startedAt).getTime();
+    if (Number.isFinite(startedMs)) {
+      const diffMs = Math.max(0, nowMs - startedMs);
+      if (diffMs < 60_000) {
+        elapsed = 'há <1 min';
+      } else if (diffMs < 3_600_000) {
+        elapsed = `há ${Math.floor(diffMs / 60_000)} min`;
+      } else {
+        const hours = Math.floor(diffMs / 3_600_000);
+        const mins = Math.floor((diffMs % 3_600_000) / 60_000);
+        elapsed = `há ${hours}h ${mins}min`;
+      }
+    }
+  }
+
+  const stage = String(activeTask.stage || 'em execução').trim();
+  const header = `**Em andamento:** **${activeTask.id}** — ${stage}${elapsed ? ` (${elapsed})` : ''}`;
+  const rawDesc = String(activeTask.description ?? '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!rawDesc) {
+    return { active: true, text: header };
+  }
+  const desc = rawDesc.length > maxDescLen ? `${rawDesc.slice(0, maxDescLen - 3).trimEnd()}...` : rawDesc;
+  return { active: true, text: `${header}\n${desc}` };
+}
+
 /**
  * Quebra textos longos em blocos de até maxLen caracteres respeitando quebras de linha.
  * @param {string} text
@@ -1502,6 +1564,7 @@ module.exports = {
   normalizeCommitMessage,
   escapeTelegramHtml,
   formatTelegramHtml,
+  formatActiveTaskStatus,
   chunkTelegramMessage,
   parseEnvContent,
   validateAutomationBranch,
