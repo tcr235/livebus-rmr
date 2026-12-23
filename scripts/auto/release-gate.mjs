@@ -145,14 +145,17 @@ function runApkPublishScript() {
   };
 }
 
-function formatBatchSummaryLines(tasks) {
+function formatBatchSummaryBlock(tasks) {
   if (!Array.isArray(tasks) || tasks.length === 0) {
-    return ['• (nenhuma task restante no lote)'];
+    return '• (nenhuma task restante no lote)';
   }
-  return tasks.map((t) => {
-    const shortSha = t.sha ? t.sha.slice(0, 7) : '-------';
-    return `• ${t.id} (${shortSha}) — ${t.summary || t.commitMessage}`;
-  });
+  return tasks
+    .map((t) => {
+      const shortSha = t.sha ? t.sha.slice(0, 7) : '-------';
+      const summary = t.summary || t.commitMessage || '';
+      return `• **${t.id}** (\`${shortSha}\`)\n${summary}`;
+    })
+    .join('\n\n');
 }
 
 /**
@@ -201,22 +204,24 @@ export async function openOrUpdateReleaseGate() {
 
   const buildResult = runApkPublishScript();
   const apkLine = buildResult.ok
-    ? 'APK atualizado publicado (Firebase App Distribution / EAS).'
-    : `Aviso: falha ao publicar APK (exit ${buildResult.exitCode}). Rode /build para tentar novamente.`;
+    ? 'Publicado (Firebase App Distribution / EAS).'
+    : `Falha ao publicar (exit ${buildResult.exitCode}). Use /build para tentar novamente.`;
 
   const message = [
-    `[Busão RMR] Release Gate PR #${updatedGate.prNumber} aguardando aprovação!`,
+    `**Busão RMR — Release Gate PR #${updatedGate.prNumber}**`,
+    'Aguardando sua aprovação.',
     '',
-    `PR: ${updatedGate.prUrl}`,
-    `Título: ${prTitle}`,
-    apkLine,
+    `**PR:** ${updatedGate.prUrl}`,
+    `**Título:** \`${prTitle}\``,
+    `**APK:** ${apkLine}`,
     '',
-    'Tasks neste lote:',
-    ...formatBatchSummaryLines(updatedGate.tasks),
+    `**Tasks neste lote (${updatedGate.tasks.length}):**`,
     '',
-    'Comandos para decidir:',
-    '• /aprovar_pr — merge na main e retoma o loop',
-    '• /aprovar_pr <ajustes> — merge na main e enfileira follow-up no topo',
+    formatBatchSummaryBlock(updatedGate.tasks),
+    '',
+    '**Comandos para decidir:**',
+    '• /aprovar_pr — merge na `main` e retoma o loop',
+    '• /aprovar_pr <ajustes> — merge na `main` e enfileira follow-up no topo',
     '• /revisar_pr <correção> — mantém PR aberto e corrige agora',
     '• /reverter <Txx> — reverte uma task específica do lote',
   ].join('\n');
@@ -289,13 +294,15 @@ export async function approvePr(followUpComments = '') {
   }
 
   const lines = [
-    `[Busão RMR] PR #${prNumber} mergeado na main (squash)!`,
-    prUrl ? `Link: ${prUrl}` : '',
-    `Commit: ${squashSubject}`,
+    `**Busão RMR — PR #${prNumber} mergeado na main!**`,
+    '',
+    prUrl ? `**PR:** ${prUrl}` : '',
+    `**Commit:** \`${squashSubject}\``,
+    '',
     followUpTaskId
-      ? `Follow-up criado no topo do backlog: ${followUpTaskId} (Ajustes pós-PR #${prNumber}).`
+      ? `**Follow-up criado no topo:** **${followUpTaskId}** (Ajustes pós-PR #${prNumber}).`
       : 'Release Gate liberado — loop autônomo voltou ao normal.',
-  ].filter(Boolean);
+  ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''));
 
   await sendTelegram(lines.join('\n'));
   return { ok: true, prNumber, followUpTaskId, squashSubject };
@@ -358,9 +365,12 @@ export async function requestPrRevision(fixDescription) {
 
   await sendTelegram(
     [
-      `[Busão RMR] Revisão solicitada para o PR #${prNumber}!`,
-      `Nova task prioritária: ${revisionTaskId} — ${description}`,
-      `Loop disparado em segundo plano (PID ${child.pid ?? 'n/a'}) para executar apenas essa correção.`,
+      `**Busão RMR — Revisão solicitada (PR #${prNumber})**`,
+      '',
+      `**Nova task prioritária:** **${revisionTaskId}**`,
+      description,
+      '',
+      `Loop disparado em segundo plano (PID \`${child.pid ?? 'n/a'}\`) para executar apenas essa correção.`,
     ].join('\n')
   );
 
@@ -397,7 +407,7 @@ export async function revertTaskInPr(taskId) {
   });
   if (revert.status !== 0) {
     spawnSync('git', ['revert', '--abort'], { cwd: REPO_ROOT, stdio: 'pipe' });
-    const conflictMsg = `[Busão RMR] Conflito ao reverter ${targetId} (${removedTask.sha.slice(0, 7)}). Revert abortado e worktree preservado.`;
+    const conflictMsg = `**Busão RMR — Conflito ao reverter ${targetId}** (\`${removedTask.sha.slice(0, 7)}\`).\n\nRevert abortado e worktree preservado.`;
     await sendTelegram(conflictMsg);
     return { ok: false, reason: conflictMsg };
   }
@@ -406,7 +416,7 @@ export async function revertTaskInPr(taskId) {
 
   if (nextGate.tasks.length > 0) {
     await openOrUpdateReleaseGate();
-    await sendTelegram(`[Busão RMR] Task ${targetId} revertida do lote. PR e APK atualizados.`);
+    await sendTelegram(`**Busão RMR — Task ${targetId} revertida**\n\nPR e APK atualizados com as tasks restantes.`);
     return { ok: true, revertedTaskId: targetId, remainingCount: nextGate.tasks.length };
   }
 
@@ -424,7 +434,7 @@ export async function revertTaskInPr(taskId) {
     ]);
   }
   await sendTelegram(
-    `[Busão RMR] Task ${targetId} revertida (${removedTask.sha.slice(0, 7)}). Não restam tasks neste lote.`
+    `**Busão RMR — Task ${targetId} revertida** (\`${removedTask.sha.slice(0, 7)}\`)\n\nNão restam tasks neste lote.`
   );
   return { ok: true, revertedTaskId: targetId, remainingCount: 0 };
 }

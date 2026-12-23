@@ -309,11 +309,11 @@ async function handleTaskFailure(task, reason, state) {
       { cwd: REPO_ROOT, stdio: 'pipe' }
     );
     await sendTelegram(
-      `[Busão RMR] Tarefa ${task.id} bloqueada ([!]) após ${MAX_FAILURES_PER_TASK} falhas.\nMotivo: ${reason.slice(0, 500)}`
+      `**Busão RMR — Tarefa ${task.id} bloqueada ([!])**\n\nFalhou ${MAX_FAILURES_PER_TASK} vezes seguidas.\n\n**Motivo:**\n\`\`\`\n${reason.slice(0, 500)}\n\`\`\``
     );
   } else {
     await sendTelegram(
-      `[Busão RMR] Tarefa ${task.id} falhou (tentativa ${attempts}/${MAX_FAILURES_PER_TASK}). Worktree revertido.\nMotivo: ${reason.slice(0, 500)}`
+      `**Busão RMR — Tarefa ${task.id} falhou (${attempts}/${MAX_FAILURES_PER_TASK})**\n\nWorktree revertido.\n\n**Motivo:**\n\`\`\`\n${reason.slice(0, 500)}\n\`\`\``
     );
   }
 }
@@ -395,7 +395,9 @@ async function runLoop() {
   if (builderRun.isQuotaError) {
     revertWorktree();
     appendLog(`[loop] Cota esgotada durante Builder em ${task.id}. Worktree revertido sem contar falha.`);
-    await sendTelegram(`[Busão RMR] Cota esgotada durante ${task.id}. Worktree revertido; retomarei após o reset.`);
+    await sendTelegram(
+      `**Busão RMR — Cota esgotada durante ${task.id}**\n\nWorktree revertido sem contar falha. Retomarei após o reset.`
+    );
     process.exit(0);
   }
   if (!builderRun.ok) {
@@ -576,15 +578,25 @@ async function runLoop() {
     if (!gateResult.ok) {
       appendLog(`[loop] Aviso ao abrir/atualizar Release Gate: ${gateResult.reason}`);
       await sendTelegram(
-        `[Busão RMR] ${task.id} commitada (${commitMsg}), mas falha no Release Gate: ${gateResult.reason}`
+        `**Busão RMR — Falha no Release Gate (${task.id})**\n\n**Commit:** \`${commitMsg}\`\n\n**Motivo:** ${gateResult.reason}`
       );
     }
     return;
   }
 
-  await sendTelegram(
-    `[Busão RMR] ${task.id} concluída! (Lote atual: ${updatedGate.tasks.length}/${batchSize})\nCommit: ${commitMsg}\nResumo: ${review.summary || task.description}${review.capabilityAdded ? `\nCapacidade adicionada: ${review.capabilityAdded}` : ''}`
-  );
+  const completedLines = [
+    `**Busão RMR — ${task.id} concluída!**`,
+    '',
+    `**Lote atual:** ${updatedGate.tasks.length}/${batchSize}`,
+    `**Commit:** \`${commitMsg}\``,
+    '',
+    '**Resumo:**',
+    review.summary || task.description,
+  ];
+  if (review.capabilityAdded) {
+    completedLines.push('', '**Capacidade adicionada:**', review.capabilityAdded);
+  }
+  await sendTelegram(completedLines.join('\n'));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

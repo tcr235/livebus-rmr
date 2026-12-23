@@ -141,6 +141,8 @@ export const PROTECTED_BRANCHES: Set<string>;
 export const CONVENTIONAL_COMMIT_TYPES: readonly string[];
 export const REVIEWER_JSON_SCHEMA: Record<string, unknown>;
 export function normalizeCommitMessage(rawMsg: string, fallbackTaskId?: string): string;
+export function escapeTelegramHtml(text: string): string;
+export function formatTelegramHtml(text: string): string;
 export function chunkTelegramMessage(text: string, maxLen?: number): string[];
 export function parseEnvContent(content: string): Record<string, string>;
 export function validateAutomationBranch(

@@ -141,9 +141,9 @@ async function runScout() {
   execFileSync('git', ['commit', '-m', 'chore(scout): add new proposals for triage'], { cwd: REPO_ROOT, stdio: 'pipe' });
 
   const lines = [
-    '[Busão RMR] Novas propostas do Scout:',
+    '**Busão RMR — Novas propostas do Scout**',
     '',
-    ...added.map((item) => `• ${item.id}: ${item.body}`),
+    added.map((item) => `• **${item.id}**\n${item.body}`).join('\n\n'),
     '',
     'Responda com /aprovar Pxx ou /descartar Pxx',
   ];

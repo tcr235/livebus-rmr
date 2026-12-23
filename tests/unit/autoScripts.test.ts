@@ -9,9 +9,11 @@ import {
   createEmptyReleaseGate,
   detectAgyCapabilities,
   discardProposal,
+  escapeTelegramHtml,
   evaluateQuota,
   extractGateFailureSummary,
   formatFailureSnippet,
+  formatTelegramHtml,
   getNextPendingTask,
   isQuotaErrorText,
   markReleaseGateAwaitingReview,
@@ -654,6 +656,31 @@ Flags:
       expect(summary).toContain('FAIL tests/unit/addressGeocoding.test.ts');
       expect(summary).toContain('SIGSEGV');
       expect(summary).not.toContain('PASS unit tests/unit/a.test.ts');
+    });
+  });
+
+  describe('formatTelegramHtml e escapeTelegramHtml', () => {
+    it('converte headings, negrito, código inline e blocos cercados preservando comandos clicáveis', () => {
+      const input = [
+        '## Busão RMR — Status & PR',
+        '',
+        'Use /aprovar_pr <ajustes> ou /reverter <Txx>.',
+        'Arquivo: `src/app/_layout.tsx` (**não** alterar `**raw**`).',
+        '',
+        '```ts',
+        'if (a < b && c > d) console.log("ok");',
+        '```',
+      ].join('\n');
+
+      const html = formatTelegramHtml(input);
+      expect(html).toContain('<b>Busão RMR — Status &amp; PR</b>');
+      expect(html).toContain('Use /aprovar_pr &lt;ajustes&gt; ou /reverter &lt;Txx&gt;.');
+      expect(html).toContain('<code>src/app/_layout.tsx</code>');
+      expect(html).toContain('<b>não</b>');
+      expect(html).toContain('<code>**raw**</code>');
+      expect(html).toContain('<pre>if (a &lt; b &amp;&amp; c &gt; d) console.log("ok");</pre>');
+      expect(escapeTelegramHtml('a < b & c > d')).toBe('a &lt; b &amp; c &gt; d');
+      expect(formatTelegramHtml('')).toBe('');
     });
   });
 });

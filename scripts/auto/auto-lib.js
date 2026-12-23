@@ -9,6 +9,64 @@
 const PROTECTED_BRANCHES = new Set(['main', 'master', 'HEAD', '']);
 
 /**
+ * Escapa caracteres especiais para HTML seguro no Telegram (parse_mode: 'HTML').
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeTelegramHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Converte um subconjunto seguro de Markdown (headings, **negrito**, `código` e ```bloco```)
+ * para HTML compatível com a Bot API do Telegram, preservando underscores e /comandos clicáveis.
+ * @param {string} text
+ * @returns {string}
+ */
+function formatTelegramHtml(text) {
+  const input = String(text ?? '');
+  if (!input) {
+    return '';
+  }
+
+  const codeBlocks = [];
+  const inlineCodes = [];
+
+  // 1) Protege blocos de código (```...```) antes de escapar HTML
+  let work = input.replace(/```(?:[a-zA-Z0-9_+-]+)?\n?([\s\S]*?)```/g, (_match, code) => {
+    const cleaned = String(code ?? '').replace(/^\n|\n$/g, '');
+    const token = `\u0000CODEBLOCK_${codeBlocks.length}\u0000`;
+    codeBlocks.push(`<pre>${escapeTelegramHtml(cleaned)}</pre>`);
+    return token;
+  });
+
+  // 2) Protege trechos de código inline (`...`)
+  work = work.replace(/`([^`\n]+)`/g, (_match, code) => {
+    const token = `\u0000INLINECODE_${inlineCodes.length}\u0000`;
+    inlineCodes.push(`<code>${escapeTelegramHtml(code)}</code>`);
+    return token;
+  });
+
+  // 3) Escapa &, <, > fora dos blocos de código
+  work = escapeTelegramHtml(work);
+
+  // 4) Headings Markdown (#, ##, ###) -> negrito
+  work = work.replace(/^#{1,3}\s+(.+)$/gm, '<b>$1</b>');
+
+  // 5) Negrito (**texto**) -> <b>texto</b> (não mexe em _ simples para preservar /aprovar_pr e snake_case)
+  work = work.replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>');
+
+  // 6) Restaura código inline e blocos de código
+  work = work.replace(/\u0000INLINECODE_(\d+)\u0000/g, (_m, idx) => inlineCodes[Number(idx)] ?? '');
+  work = work.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_m, idx) => codeBlocks[Number(idx)] ?? '');
+
+  return work;
+}
+
+/**
  * Quebra textos longos em blocos de até maxLen caracteres respeitando quebras de linha.
  * @param {string} text
  * @param {number} [maxLen=3800]
@@ -1442,6 +1500,8 @@ module.exports = {
   PROTECTED_BRANCHES,
   CONVENTIONAL_COMMIT_TYPES,
   normalizeCommitMessage,
+  escapeTelegramHtml,
+  formatTelegramHtml,
   chunkTelegramMessage,
   parseEnvContent,
   validateAutomationBranch,

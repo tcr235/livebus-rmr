@@ -58,15 +58,15 @@ const TELEGRAM_BOT_COMMANDS = [
 ];
 
 const HELP_TEXT = [
-  'Busão RMR — Guia de Comandos',
+  '**Busão RMR — Guia de Comandos**',
   '',
-  'Monitoramento:',
-  '• /status — mostra branch, estado (ativo/pausado), backlog, Release Gate/PR e cota',
-  '• /pause — pausa o loop e o Scout (.auto-loop.paused)',
+  '**Monitoramento**',
+  '• /status — branch, estado, backlog, lote/PR e cota',
+  '• /pause — pausa o loop e o Scout (`.auto-loop.paused`)',
   '• /resume — retoma a execução automática',
   '• /help — exibe esta mensagem completa',
   '',
-  'Fila & Scout:',
+  '**Fila & Scout**',
   '• /add <tarefa> — adiciona no fim da fila (ex.: /add Melhorar contraste do HUD)',
   '• /top <tarefa> — adiciona com prioridade máxima no topo',
   '• /propostas — lista propostas aguardando triagem',
@@ -74,17 +74,17 @@ const HELP_TEXT = [
   '• /descartar <Pxx> — descarta proposta (ex.: /descartar P02)',
   '• /pesquisar — executa o Agente 1 (Scout) agora',
   '',
-  'Release Gate & PR:',
+  '**Release Gate & PR**',
   '• /pr — fecha o lote atual sob demanda, abre/atualiza PR e publica APK',
-  '• /aprovar_pr — squash-merge na main (sem apagar branch) e libera o loop',
-  '• /aprovar_pr <ajustes> — merge na main + tarefa prioritária de follow-up (ex.: /aprovar_pr Aumentar fonte do botão)',
-  '• /revisar_pr <correção> — mantém o PR aberto e roda 1 correção imediata (ex.: /revisar_pr Corrigir padding no modal)',
+  '• /aprovar_pr — squash-merge na `main` (sem apagar branch) e libera o loop',
+  '• /aprovar_pr <ajustes> — merge na `main` + follow-up no topo (ex.: /aprovar_pr Aumentar fonte do botão)',
+  '• /revisar_pr <correção> — mantém PR aberto e roda 1 correção (ex.: /revisar_pr Corrigir padding no modal)',
   '• /reverter <Txx> — reverte uma task do lote e atualiza PR + APK (ex.: /reverter T02)',
   '',
-  'Build & Consulta:',
+  '**Build & Consulta**',
   '• /run — dispara 1 ciclo do loop (Builder + Portão + Reviewer)',
   '• /build — dispara build/envio do APK (Firebase/EAS)',
-  '• /ask <pergunta> — pergunta somente leitura ao código (ex.: /ask Onde fica o cálculo de ETA?)',
+  '• /ask <pergunta> — pergunta somente leitura (ex.: /ask Onde fica o cálculo de ETA?)',
 ].join('\n');
 
 const PLAIN_TEXT_HINT =
@@ -216,18 +216,40 @@ function spawnDetachedScript(command, args, label) {
   return `${label} iniciado em segundo plano (PID ${child.pid ?? 'n/a'}).`;
 }
 
+function formatLocalTimestamp(iso) {
+  if (!iso) {
+    return '-';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return String(iso);
+  }
+  try {
+    const formatted = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Recife',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+    return `${formatted} (Recife)`;
+  } catch {
+    return String(iso);
+  }
+}
+
 function formatReleaseGateStatusLine(gate, batchSize) {
   if (gate.status === 'awaiting_review' || gate.status === 'fixing') {
     const label = gate.status === 'awaiting_review' ? 'AGUARDANDO APROVAÇÃO' : 'CORRIGINDO PR';
     const taskIds = gate.tasks.length > 0 ? gate.tasks.map((t) => t.id).join(', ') : 'nenhuma';
     return [
-      `Release Gate: ${label}`,
-      `PR: #${gate.prNumber ?? '?'} ${gate.prUrl || ''}`.trim(),
-      `Tasks no lote: ${taskIds}`,
+      `**Release Gate:** ${label}`,
+      `**PR:** #${gate.prNumber ?? '?'} ${gate.prUrl || ''}`.trim(),
+      `**Tasks no lote:** ${taskIds}`,
     ].join('\n');
   }
   const ids = gate.tasks.length > 0 ? ` (${gate.tasks.map((t) => t.id).join(', ')})` : '';
-  return `Lote atual: ${gate.tasks.length}/${batchSize} tasks${ids}`;
+  return `**Lote atual:** ${gate.tasks.length}/${batchSize} tasks${ids}`;
 }
 
 async function handleStatus() {
@@ -242,7 +264,7 @@ async function handleStatus() {
   if (fs.existsSync(STATE_FILE)) {
     try {
       const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      lastInfo = `${state.lastTaskId ?? '-'} (${state.lastResult ?? '-'}) em ${state.lastRunAt ?? '-'}`;
+      lastInfo = `**${state.lastTaskId ?? '-'}** (${state.lastResult ?? '-'}) em ${formatLocalTimestamp(state.lastRunAt)}`;
     } catch {
       // ignora
     }
@@ -251,18 +273,21 @@ async function handleStatus() {
   const gate = loadReleaseGate();
   const batchSize = getBatchSize();
   const quota = checkQuota();
+  const cleanQuotaReason = quota.reason.replace(/^Cota OK\s*/i, '').replace(/\.$/, '').trim();
   const quotaLine = quota.ok
-    ? `OK (${quota.reason})`
+    ? `OK ${cleanQuotaReason}`
     : `exit ${quota.exitCode}: ${quota.reason.split('\n')[0]}`;
 
   return [
-    'Busão RMR — Status',
-    `Branch: ${branch}`,
-    `Estado: ${paused ? 'PAUSADO' : 'ATIVO'}`,
+    '**Busão RMR — Status**',
+    '',
+    `**Branch:** \`${branch}\``,
+    `**Estado:** ${paused ? 'PAUSADO' : 'ATIVO'}`,
     formatReleaseGateStatusLine(gate, batchSize),
-    `Backlog: ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,
-    `Última execução: ${lastInfo}`,
-    `Cota: ${quotaLine}`,
+    '',
+    `**Backlog:** ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,
+    `**Última execução:** ${lastInfo}`,
+    `**Cota:** ${quotaLine}`,
   ].join('\n');
 }
 
@@ -303,13 +328,13 @@ async function handleCommand(rawText) {
 
     case '/pause':
       fs.writeFileSync(PAUSE_FILE, `${new Date().toISOString()}\n`, 'utf8');
-      return 'Automação pausada (.auto-loop.paused criado). Use /resume para retomar.';
+      return '**Automação pausada** (`.auto-loop.paused` criado).\n\nUse /resume para retomar.';
 
     case '/resume':
       if (fs.existsSync(PAUSE_FILE)) {
         fs.unlinkSync(PAUSE_FILE);
       }
-      return 'Automação retomada.';
+      return '**Automação retomada.**';
 
     case '/add':
     case '/top': {
@@ -335,20 +360,21 @@ async function handleCommand(rawText) {
         `chore(backlog): add ${result.taskId} via telegram`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Tarefa ${result.taskId} adicionada (${position === 'top' ? 'topo' : 'fim'})${suffix}.`;
+      return `Tarefa **${result.taskId}** adicionada (${position === 'top' ? 'topo' : 'fim'})${suffix}.`;
     }
 
     case '/propostas': {
       if (!fs.existsSync(PROPOSALS_FILE)) {
-        return 'PROPOSALS.md não encontrado.';
+        return '`PROPOSALS.md` não encontrado.';
       }
       const pending = parseProposals(fs.readFileSync(PROPOSALS_FILE, 'utf8')).filter((p) => p.status === 'pending');
       if (pending.length === 0) {
         return 'Nenhuma proposta aguardando aprovação. Use /pesquisar para gerar novas.';
       }
       return [
-        'Propostas pendentes:',
-        ...pending.map((p) => `• ${p.id}: ${p.text}`),
+        `**Propostas aguardando triagem (${pending.length}):**`,
+        '',
+        pending.map((p) => `• **${p.id}** — ${p.text}`).join('\n\n'),
         '',
         'Use /aprovar Pxx ou /descartar Pxx',
       ].join('\n');
@@ -376,7 +402,7 @@ async function handleCommand(rawText) {
         `chore(backlog): approve ${arg.toUpperCase()} as ${result.taskId}`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Proposta ${arg.toUpperCase()} aprovada e movida para o backlog como ${result.taskId}${suffix}.`;
+      return `Proposta **${arg.toUpperCase()}** aprovada e movida para o backlog como **${result.taskId}**${suffix}.`;
     }
 
     case '/descartar': {
@@ -399,7 +425,7 @@ async function handleCommand(rawText) {
         `chore(scout): discard proposal ${arg.toUpperCase()}`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
-      return `Proposta ${arg.toUpperCase()} descartada${suffix}.`;
+      return `Proposta **${arg.toUpperCase()}** descartada${suffix}.`;
     }
 
     case '/pr': {
