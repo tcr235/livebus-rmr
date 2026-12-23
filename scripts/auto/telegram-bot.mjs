@@ -9,11 +9,20 @@ import {
   discardProposal,
   parseBacklogTasks,
   parseProposals,
+  parseTelegramCommand,
   validateAutomationBranch,
 } from './auto-lib.js';
 import { isPlaceholderValue, loadAutoEnv, runAgyPrompt, withFileLock } from './agy-client.mjs';
 import { checkQuota } from './check-quota.mjs';
 import { sendTelegram } from './notify.mjs';
+import {
+  approvePr,
+  getBatchSize,
+  loadReleaseGate,
+  openOrUpdateReleaseGate,
+  requestPrRevision,
+  revertTaskInPr,
+} from './release-gate.mjs';
 
 loadAutoEnv();
 
@@ -28,22 +37,82 @@ const REQUIRED_BRANCH = process.env.AUTO_BRANCH || 'auto/improvements';
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const ALLOWED_USER_ID = String(process.env.TELEGRAM_ALLOWED_USER_ID || '').trim();
 
+const TELEGRAM_BOT_COMMANDS = [
+  { command: 'help', description: 'Ajuda detalhada com exemplos' },
+  { command: 'status', description: 'Branch, fila, lote/PR e cota' },
+  { command: 'add', description: 'Adicionar tarefa ao fim do backlog' },
+  { command: 'top', description: 'Adicionar tarefa prioritária no topo' },
+  { command: 'propostas', description: 'Listar propostas do Scout' },
+  { command: 'aprovar', description: 'Aprovar proposta Pxx para o backlog' },
+  { command: 'descartar', description: 'Descartar proposta Pxx' },
+  { command: 'pesquisar', description: 'Disparar Scout econômico' },
+  { command: 'pr', description: 'Fechar lote atual e abrir/atualizar PR + APK' },
+  { command: 'aprovar_pr', description: 'Aprovar PR (com ou sem ajustes pós-merge)' },
+  { command: 'revisar_pr', description: 'Manter PR aberto e solicitar correção' },
+  { command: 'reverter', description: 'Reverter commit de uma task Txx do lote' },
+  { command: 'run', description: 'Disparar 1 ciclo do loop agora' },
+  { command: 'build', description: 'Disparar build e envio de APK' },
+  { command: 'ask', description: 'Consulta somente leitura via agy' },
+  { command: 'pause', description: 'Pausar execução automática' },
+  { command: 'resume', description: 'Retomar execução automática' },
+];
+
 const HELP_TEXT = [
-  'Busão RMR — Comandos disponíveis:',
-  '/help — mostra esta lista',
-  '/status — branch, fila, cota e estado',
-  '/add <tarefa> — adiciona tarefa ao fim do backlog',
-  '/top <tarefa> — adiciona tarefa com prioridade máxima',
-  '/propostas — lista propostas do Scout',
-  '/aprovar Pxx — move proposta para o backlog',
-  '/descartar Pxx — descarta proposta',
-  '/pesquisar — dispara o Agente 1 (Scout)',
-  '/run — dispara 1 ciclo do loop (Builder + Reviewer)',
-  '/build — dispara build/envio de APK',
-  '/ask <pergunta> — consulta somente leitura via agy',
-  '/pause — pausa execução automática',
-  '/resume — retoma execução automática',
+  'Busão RMR — Guia de Comandos',
+  '',
+  'Monitoramento:',
+  '• /status — mostra branch, estado (ativo/pausado), backlog, Release Gate/PR e cota',
+  '• /pause — pausa o loop e o Scout (.auto-loop.paused)',
+  '• /resume — retoma a execução automática',
+  '• /help — exibe esta mensagem completa',
+  '',
+  'Fila & Scout:',
+  '• /add <tarefa> — adiciona no fim da fila (ex.: /add Melhorar contraste do HUD)',
+  '• /top <tarefa> — adiciona com prioridade máxima no topo',
+  '• /propostas — lista propostas aguardando triagem',
+  '• /aprovar <Pxx> — move proposta ao backlog (ex.: /aprovar P01)',
+  '• /descartar <Pxx> — descarta proposta (ex.: /descartar P02)',
+  '• /pesquisar — executa o Agente 1 (Scout) agora',
+  '',
+  'Release Gate & PR:',
+  '• /pr — fecha o lote atual sob demanda, abre/atualiza PR e publica APK',
+  '• /aprovar_pr — squash-merge na main (sem apagar branch) e libera o loop',
+  '• /aprovar_pr <ajustes> — merge na main + tarefa prioritária de follow-up (ex.: /aprovar_pr Aumentar fonte do botão)',
+  '• /revisar_pr <correção> — mantém o PR aberto e roda 1 correção imediata (ex.: /revisar_pr Corrigir padding no modal)',
+  '• /reverter <Txx> — reverte uma task do lote e atualiza PR + APK (ex.: /reverter T02)',
+  '',
+  'Build & Consulta:',
+  '• /run — dispara 1 ciclo do loop (Builder + Portão + Reviewer)',
+  '• /build — dispara build/envio do APK (Firebase/EAS)',
+  '• /ask <pergunta> — pergunta somente leitura ao código (ex.: /ask Onde fica o cálculo de ETA?)',
 ].join('\n');
+
+const PLAIN_TEXT_HINT =
+  'Eu respondo apenas a comandos iniciados por /.\n' +
+  'Use /help para ver todos os comandos, /add <tarefa> para enfileirar uma melhoria ou /ask <pergunta> para consultar o projeto (sem gastar tokens aqui).';
+
+async function registerBotCommands() {
+  if (isPlaceholderValue(BOT_TOKEN)) {
+    return { ok: false, skipped: true };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/setMyCommands`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      console.error(`[telegram-bot] Aviso: setMyCommands retornou HTTP ${res.status}.`);
+      return { ok: false, status: res.status };
+    }
+    console.log(`[telegram-bot] Menu nativo registrado (${TELEGRAM_BOT_COMMANDS.length} comandos).`);
+    return { ok: true };
+  } catch (err) {
+    console.error(`[telegram-bot] Aviso: falha ao registrar setMyCommands: ${err.message}`);
+    return { ok: false, error: err.message };
+  }
+}
 
 function readOffset() {
   try {
@@ -102,6 +171,20 @@ function spawnDetachedScript(command, args, label) {
   return `${label} iniciado em segundo plano (PID ${child.pid ?? 'n/a'}).`;
 }
 
+function formatReleaseGateStatusLine(gate, batchSize) {
+  if (gate.status === 'awaiting_review' || gate.status === 'fixing') {
+    const label = gate.status === 'awaiting_review' ? 'AGUARDANDO APROVAÇÃO' : 'CORRIGINDO PR';
+    const taskIds = gate.tasks.length > 0 ? gate.tasks.map((t) => t.id).join(', ') : 'nenhuma';
+    return [
+      `Release Gate: ${label}`,
+      `PR: #${gate.prNumber ?? '?'} ${gate.prUrl || ''}`.trim(),
+      `Tasks no lote: ${taskIds}`,
+    ].join('\n');
+  }
+  const ids = gate.tasks.length > 0 ? ` (${gate.tasks.map((t) => t.id).join(', ')})` : '';
+  return `Lote atual: ${gate.tasks.length}/${batchSize} tasks${ids}`;
+}
+
 async function handleStatus() {
   const branch = getCurrentBranch();
   const paused = fs.existsSync(PAUSE_FILE);
@@ -120,6 +203,8 @@ async function handleStatus() {
     }
   }
 
+  const gate = loadReleaseGate();
+  const batchSize = getBatchSize();
   const quota = checkQuota();
   const quotaLine = quota.ok
     ? `OK (${quota.reason})`
@@ -129,17 +214,39 @@ async function handleStatus() {
     'Busão RMR — Status',
     `Branch: ${branch}`,
     `Estado: ${paused ? 'PAUSADO' : 'ATIVO'}`,
+    formatReleaseGateStatusLine(gate, batchSize),
     `Backlog: ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,
     `Última execução: ${lastInfo}`,
     `Cota: ${quotaLine}`,
   ].join('\n');
 }
 
+function runAsyncReleaseAction(taskFn, label) {
+  Promise.resolve()
+    .then(taskFn)
+    .then(async (res) => {
+      if (res && res.ok === false && res.reason) {
+        await sendTelegram(`[Busão RMR] ${label}: ${res.reason}`, {
+          token: BOT_TOKEN,
+          chatId: ALLOWED_USER_ID,
+        });
+      }
+    })
+    .catch(async (err) => {
+      await sendTelegram(`[Busão RMR] Erro em ${label}: ${err.message}`, {
+        token: BOT_TOKEN,
+        chatId: ALLOWED_USER_ID,
+      });
+    });
+}
+
 async function handleCommand(rawText) {
-  const text = String(rawText ?? '').trim();
-  const spaceIdx = text.indexOf(' ');
-  const cmd = (spaceIdx === -1 ? text : text.slice(0, spaceIdx)).split('@')[0].toLowerCase();
-  const arg = spaceIdx === -1 ? '' : text.slice(spaceIdx + 1).trim();
+  const parsed = parseTelegramCommand(rawText);
+  if (!parsed.isCommand) {
+    return PLAIN_TEXT_HINT;
+  }
+
+  const { cmd, arg } = parsed;
 
   switch (cmd) {
     case '/start':
@@ -178,7 +285,10 @@ async function handleCommand(rawText) {
       if (!result?.ok) {
         return `Erro ao adicionar tarefa: ${result?.reason ?? 'desconhecido'}`;
       }
-      const commit = commitControlFile(['AUTONOMOUS_BACKLOG.md'], `docs(auto): queue ${result.taskId}`);
+      const commit = commitControlFile(
+        ['AUTONOMOUS_BACKLOG.md'],
+        `chore(backlog): add ${result.taskId} via telegram`
+      );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
       return `Tarefa ${result.taskId} adicionada (${position === 'top' ? 'topo' : 'fim'})${suffix}.`;
     }
@@ -218,7 +328,7 @@ async function handleCommand(rawText) {
       }
       const commit = commitControlFile(
         ['PROPOSALS.md', 'AUTONOMOUS_BACKLOG.md'],
-        `docs(auto): approve ${arg.toUpperCase()} as ${result.taskId}`
+        `chore(backlog): approve ${arg.toUpperCase()} as ${result.taskId}`
       );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
       return `Proposta ${arg.toUpperCase()} aprovada e movida para o backlog como ${result.taskId}${suffix}.`;
@@ -239,9 +349,47 @@ async function handleCommand(rawText) {
       if (!result?.ok) {
         return result?.reason ?? 'Não foi possível descartar a proposta.';
       }
-      const commit = commitControlFile(['PROPOSALS.md'], `docs(auto): discard ${arg.toUpperCase()}`);
+      const commit = commitControlFile(
+        ['PROPOSALS.md'],
+        `chore(scout): discard proposal ${arg.toUpperCase()}`
+      );
       const suffix = commit.ok ? ' (commitado)' : ` (sem commit: ${commit.reason})`;
       return `Proposta ${arg.toUpperCase()} descartada${suffix}.`;
+    }
+
+    case '/pr': {
+      const gate = loadReleaseGate();
+      if (gate.tasks.length === 0) {
+        return 'Nenhuma task concluída no lote atual para abrir/atualizar PR.';
+      }
+      runAsyncReleaseAction(() => openOrUpdateReleaseGate(), '/pr');
+      return `Fechando lote atual (${gate.tasks.length} task(s)): atualizando PR e publicando APK em segundo plano...`;
+    }
+
+    case '/aprovar_pr': {
+      runAsyncReleaseAction(() => approvePr(arg), '/aprovar_pr');
+      return arg
+        ? `Aprovando PR com follow-up ("${arg}") em segundo plano...`
+        : 'Aprovando PR (squash-merge na main sem apagar branch) em segundo plano...';
+    }
+
+    case '/revisar_pr': {
+      if (!arg) {
+        return 'Uso: /revisar_pr <descrição da correção>';
+      }
+      const res = await requestPrRevision(arg);
+      if (!res.ok) {
+        return res.reason ?? 'Não foi possível solicitar revisão do PR.';
+      }
+      return `Revisão solicitada para o PR #${res.prNumber}! Tarefa ${res.revisionTaskId} adicionada no topo e loop disparado.`;
+    }
+
+    case '/reverter': {
+      if (!/^T\d+$/i.test(arg)) {
+        return 'Uso: /reverter <Txx> (ex.: /reverter T02)';
+      }
+      runAsyncReleaseAction(() => revertTaskInPr(arg), '/reverter');
+      return `Revertendo task ${arg.toUpperCase()} do lote e atualizando PR/APK em segundo plano...`;
     }
 
     case '/pesquisar':
@@ -279,6 +427,8 @@ async function pollLoop() {
     console.error('[telegram-bot] TELEGRAM_BOT_TOKEN ou TELEGRAM_ALLOWED_USER_ID não configurado em ~/.config/busao-auto.env.');
     process.exit(1);
   }
+
+  await registerBotCommands();
 
   let offset = readOffset();
   console.log(`[telegram-bot] Iniciado em long polling (offset=${offset}, whitelist=${ALLOWED_USER_ID}).`);

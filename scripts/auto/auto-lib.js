@@ -139,14 +139,106 @@ function detectAgyCapabilities(helpText) {
   };
 }
 
+const CONVENTIONAL_COMMIT_TYPES = [
+  'feat',
+  'fix',
+  'refactor',
+  'test',
+  'docs',
+  'chore',
+  'perf',
+  'build',
+  'ci',
+  'style',
+];
+
+const CONVENTIONAL_COMMIT_PARSE_RE =
+  /^(feat|fix|refactor|test|docs|chore|perf|build|ci|style)(?:\(([a-z0-9._/-]+)\))?:\s*(.+)$/i;
+const CONVENTIONAL_COMMIT_STRICT_RE =
+  /^(feat|fix|refactor|test|docs|chore|perf|build|ci|style)(\([a-z0-9._/-]+\))?: .{3,72}$/;
+
+/**
+ * Normaliza e valida mensagens de commit no padrão Conventional Commits em inglês.
+ * - Formato: <type>(<scope>): <subject> (max 72 chars no cabeçalho)
+ * - Primeira letra do subject em minúscula, sem ponto final e sem quebras de linha.
+ * - Se vier fora do padrão, aplica fallback limpo em inglês.
+ * @param {string} rawMsg
+ * @param {string} [fallbackTaskId='task']
+ * @returns {string}
+ */
+function normalizeCommitMessage(rawMsg, fallbackTaskId = 'task') {
+  const safeTaskId = String(fallbackTaskId ?? 'task')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '') || 'task';
+  const fallback = `chore(auto): complete ${safeTaskId}`;
+
+  const firstLine = String(rawMsg ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) {
+    return fallback;
+  }
+
+  let cleaned = firstLine
+    .replace(/^[`"']+|[`"']+$/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[.;:]+$/g, '')
+    .trim();
+
+  const match = cleaned.match(CONVENTIONAL_COMMIT_PARSE_RE);
+  if (!match) {
+    return fallback;
+  }
+
+  const type = match[1].toLowerCase();
+  const scope = match[2] ? `(${match[2].toLowerCase()})` : '';
+  let subject = match[3]
+    .replace(/[.;:]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (subject.length < 3) {
+    return fallback;
+  }
+  subject = subject.charAt(0).toLowerCase() + subject.slice(1);
+
+  const prefix = `${type}${scope}: `;
+  const maxSubjectLen = 72 - prefix.length;
+  if (maxSubjectLen < 3) {
+    return fallback;
+  }
+  if (subject.length > maxSubjectLen) {
+    let truncated = subject.slice(0, maxSubjectLen);
+    const lastSpace = truncated.lastIndexOf(' ');
+    if (lastSpace >= 10) {
+      truncated = truncated.slice(0, lastSpace);
+    }
+    subject = truncated.replace(/[\s.,;:_-]+$/g, '').trim();
+  }
+
+  const candidate = `${prefix}${subject}`;
+  if (candidate.length > 72 || !CONVENTIONAL_COMMIT_STRICT_RE.test(candidate)) {
+    return fallback;
+  }
+  return candidate;
+}
+
 const REVIEWER_JSON_SCHEMA = {
   type: 'object',
   required: ['decision', 'commitMessage', 'summary', 'capabilityAdded', 'issues'],
   properties: {
     decision: { type: 'string', enum: ['APPROVE', 'REQUEST_CHANGES'] },
-    commitMessage: { type: 'string' },
-    summary: { type: 'string' },
-    capabilityAdded: { type: ['string', 'null'] },
+    commitMessage: {
+      type: 'string',
+      description:
+        'Strictly in ENGLISH following Conventional Commits: <type>(<scope>): <subject>. Allowed types: feat, fix, refactor, test, docs, chore, perf, build, ci, style. Imperative present tense (add, fix, update, remove), lowercase first letter of subject, max 72 chars total, no trailing period.',
+    },
+    summary: { type: 'string', description: 'One-sentence summary in Portuguese.' },
+    capabilityAdded: {
+      type: ['string', 'null'],
+      description: 'Short one-line capability entry in Portuguese for docs/CAPABILITIES.md, or null.',
+    },
     issues: { type: 'array', items: { type: 'string' } },
   },
 };
@@ -796,7 +888,7 @@ function parseScoutOutput(rawOutput) {
   return { ok: true, proposals: proposals.slice(0, 5) };
 }
 
-const TASK_LINE_RE = /^-\s+\[([ xX!])\]\s+\*\*(T\d+)\*\*:\s*(.+)$/;
+const TASK_LINE_RE = /^-\s+\[([ xX!])\]\s+\*\*(T\d+)(?:\s*[—-]\s*([^*]+?))?\*\*:?\s*(.+)$/;
 const PROPOSAL_LINE_RE = /^-\s+\[([ xX\-])\]\s+\*\*(P\d+)\*\*:\s*(.+)$/;
 
 function parseBacklogTasks(markdown) {
@@ -807,11 +899,14 @@ function parseBacklogTasks(markdown) {
     const match = line.match(TASK_LINE_RE);
     if (match) {
       const marker = match[1].toLowerCase();
+      const rawTitlePrefix = match[3] ? match[3].replace(/:\s*$/, '').trim() : null;
+      const body = match[4].trim();
       tasks.push({
         id: match[2],
         status: marker === ' ' ? 'pending' : marker === 'x' ? 'done' : 'blocked',
         marker: match[1],
-        description: match[3].trim(),
+        titlePrefix: rawTitlePrefix,
+        description: rawTitlePrefix ? `${rawTitlePrefix}: ${body}` : body,
         lineIndex: i,
         rawLine: line,
       });
@@ -850,7 +945,11 @@ function updateTaskStatus(markdown, taskId, newStatus, note) {
     const match = lines[i].match(TASK_LINE_RE);
     if (match && match[2].toUpperCase() === String(taskId).toUpperCase()) {
       const suffix = note && String(note).trim() ? ` _(nota: ${String(note).trim()})_` : '';
-      lines[i] = `- [${targetMarker}] **${match[2]}**: ${match[3].trim()}${suffix}`;
+      const rawTitlePrefix = match[3] ? match[3].replace(/:\s*$/, '').trim() : null;
+      const body = match[4].trim();
+      lines[i] = rawTitlePrefix
+        ? `- [${targetMarker}] **${match[2]} — ${rawTitlePrefix}:** ${body}${suffix}`
+        : `- [${targetMarker}] **${match[2]}**: ${body}${suffix}`;
       updated = true;
       break;
     }
@@ -870,7 +969,13 @@ function addBacklogTask(markdown, description, options = {}) {
 
   const base = String(markdown ?? '');
   const taskId = getNextTaskId(base);
-  const newLine = `- [ ] **${taskId}**: ${text}`;
+  const titlePrefix =
+    typeof options.titlePrefix === 'string' && options.titlePrefix.trim()
+      ? options.titlePrefix.replace(/:\s*$/, '').trim()
+      : null;
+  const newLine = titlePrefix
+    ? `- [ ] **${taskId} — ${titlePrefix}:** ${text}`
+    : `- [ ] **${taskId}**: ${text}`;
   const position = options.position === 'top' ? 'top' : 'bottom';
   const lines = base.split(/\r?\n/);
 
@@ -1089,8 +1194,213 @@ function appendCapability(capabilitiesMd, capabilityLine, dateIso) {
   return `${trimmed}\n${bullet}\n`;
 }
 
+/**
+ * Faz parsing de mensagens do Telegram distinguindo texto livre de comandos iniciados por "/".
+ * @param {string} rawText
+ */
+function parseTelegramCommand(rawText) {
+  const raw = String(rawText ?? '').trim();
+  if (!raw.startsWith('/')) {
+    return { isCommand: false, cmd: '', arg: '', raw };
+  }
+  const spaceIdx = raw.indexOf(' ');
+  const token = spaceIdx === -1 ? raw : raw.slice(0, spaceIdx);
+  const cmd = token.split('@')[0].toLowerCase();
+  const arg = spaceIdx === -1 ? '' : raw.slice(spaceIdx + 1).trim();
+  return { isCommand: true, cmd, arg, raw };
+}
+
+function createEmptyReleaseGate(branch = 'auto/improvements') {
+  return {
+    status: 'idle',
+    prNumber: null,
+    prUrl: null,
+    branch: String(branch || 'auto/improvements'),
+    tasks: [],
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+function normalizeReleaseGateState(raw, defaultBranch = 'auto/improvements') {
+  if (!raw || typeof raw !== 'object') {
+    return createEmptyReleaseGate(defaultBranch);
+  }
+  const status =
+    raw.status === 'awaiting_review' || raw.status === 'fixing' ? raw.status : 'idle';
+  const tasks = Array.isArray(raw.tasks)
+    ? raw.tasks
+        .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && t.id.trim())
+        .map((t) => ({
+          id: t.id.trim(),
+          sha: typeof t.sha === 'string' ? t.sha.trim() : '',
+          commitMessage: typeof t.commitMessage === 'string' ? t.commitMessage.trim() : '',
+          summary: typeof t.summary === 'string' ? t.summary.trim() : '',
+        }))
+    : [];
+  return {
+    status,
+    prNumber:
+      typeof raw.prNumber === 'number' && Number.isFinite(raw.prNumber) ? raw.prNumber : null,
+    prUrl: typeof raw.prUrl === 'string' && raw.prUrl.trim() ? raw.prUrl.trim() : null,
+    branch:
+      typeof raw.branch === 'string' && raw.branch.trim()
+        ? raw.branch.trim()
+        : String(defaultBranch || 'auto/improvements'),
+    tasks,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : null,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+  };
+}
+
+function recordTaskInReleaseGate(gate, taskEntry, nowIso = new Date().toISOString()) {
+  const base = normalizeReleaseGateState(gate);
+  const entry = {
+    id: String(taskEntry?.id ?? '').trim(),
+    sha: String(taskEntry?.sha ?? '').trim(),
+    commitMessage: normalizeCommitMessage(taskEntry?.commitMessage, taskEntry?.id),
+    summary: String(taskEntry?.summary ?? '').trim(),
+  };
+  const nextTasks = [...base.tasks.filter((t) => t.id.toUpperCase() !== entry.id.toUpperCase()), entry];
+  return {
+    ...base,
+    tasks: nextTasks,
+    createdAt: base.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function shouldTriggerReleaseGate(gate, options = {}) {
+  const current = normalizeReleaseGateState(gate);
+  const batchSize =
+    Number.isFinite(options.batchSize) && options.batchSize > 0
+      ? Math.floor(options.batchSize)
+      : 3;
+  const pendingBacklogCount = Number.isFinite(options.pendingBacklogCount)
+    ? Math.max(0, Math.floor(options.pendingBacklogCount))
+    : 0;
+
+  if (current.tasks.length === 0) {
+    return { trigger: false, reason: 'empty_batch' };
+  }
+  if (current.status === 'fixing') {
+    return { trigger: true, reason: 'revision_complete' };
+  }
+  if (current.tasks.length >= batchSize) {
+    return { trigger: true, reason: 'batch_full' };
+  }
+  if (pendingBacklogCount === 0) {
+    return { trigger: true, reason: 'backlog_empty' };
+  }
+  return { trigger: false, reason: 'collecting' };
+}
+
+function markReleaseGateAwaitingReview(
+  gate,
+  { prNumber, prUrl },
+  nowIso = new Date().toISOString()
+) {
+  const base = normalizeReleaseGateState(gate);
+  return {
+    ...base,
+    status: 'awaiting_review',
+    prNumber: Number.isFinite(prNumber) ? prNumber : base.prNumber,
+    prUrl: prUrl ? String(prUrl).trim() : base.prUrl,
+    createdAt: base.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function markReleaseGateFixing(gate, nowIso = new Date().toISOString()) {
+  const base = normalizeReleaseGateState(gate);
+  return {
+    ...base,
+    status: 'fixing',
+    updatedAt: nowIso,
+  };
+}
+
+function removeTaskFromReleaseGate(gate, taskId, nowIso = new Date().toISOString()) {
+  const base = normalizeReleaseGateState(gate);
+  const target = String(taskId ?? '').trim().toUpperCase();
+  const idx = base.tasks.findIndex((t) => t.id.toUpperCase() === target);
+  if (idx === -1) {
+    return {
+      ok: false,
+      removedTask: null,
+      gate: base,
+      reason: `Tarefa ${target || taskId} não encontrada no lote atual.`,
+    };
+  }
+  const removedTask = base.tasks[idx];
+  const nextTasks = base.tasks.filter((_, i) => i !== idx);
+  return {
+    ok: true,
+    removedTask,
+    gate: {
+      ...base,
+      tasks: nextTasks,
+      updatedAt: nowIso,
+    },
+  };
+}
+
+function buildReleasePrTitle(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  if (list.length === 0) {
+    return 'chore(auto): deliver autonomous batch';
+  }
+  if (list.length === 1) {
+    return normalizeCommitMessage(list[0].commitMessage, list[0].id);
+  }
+  const ids = list.map((t) => String(t.id ?? '').trim()).filter(Boolean);
+  const label = ids.length > 0 ? `${ids[0]}-${ids[ids.length - 1]}` : `${list.length}-tasks`;
+  return normalizeCommitMessage(`feat(app): deliver autonomous batch ${label}`, ids[0] || 'batch');
+}
+
+function buildReleasePrBody(gate) {
+  const current = normalizeReleaseGateState(gate);
+  const lines = [
+    '## Autonomous Batch Summary',
+    '',
+    `Branch: \`${current.branch}\` → \`main\``,
+    `Total tasks in batch: **${current.tasks.length}**`,
+    '',
+    '### Included Tasks',
+  ];
+
+  if (current.tasks.length === 0) {
+    lines.push('_No tasks remaining in this batch._');
+  } else {
+    for (const task of current.tasks) {
+      const shortSha = task.sha ? `\`${task.sha.slice(0, 7)}\`` : '`pending`';
+      lines.push(
+        `- **${task.id}** (${shortSha}) — \`${task.commitMessage}\`${task.summary ? `\n  ${task.summary}` : ''}`
+      );
+    }
+  }
+
+  lines.push(
+    '',
+    '### Verification & Testing',
+    '- Automated gates passed for every task (`pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, `pnpm test:integration`).',
+    '- Android APK published via `scripts/auto/build-and-publish.sh` (Firebase App Distribution / EAS).',
+    '- Install the latest test build and verify the listed changes before approving.',
+    '',
+    '### Telegram Review Commands',
+    '- `/aprovar_pr` — squash-merge into `main` and resume the loop',
+    '- `/aprovar_pr <notes>` — squash-merge and queue follow-up task at top of backlog',
+    '- `/revisar_pr <fix>` — keep PR open and run 1 targeted fix immediately',
+    '- `/reverter <Txx>` — revert a single task commit from this batch and refresh PR/APK'
+  );
+
+  return lines.join('\n');
+}
+
 module.exports = {
   PROTECTED_BRANCHES,
+  CONVENTIONAL_COMMIT_TYPES,
+  normalizeCommitMessage,
   chunkTelegramMessage,
   parseEnvContent,
   validateAutomationBranch,
@@ -1116,4 +1426,14 @@ module.exports = {
   approveProposal,
   discardProposal,
   appendCapability,
+  parseTelegramCommand,
+  createEmptyReleaseGate,
+  normalizeReleaseGateState,
+  recordTaskInReleaseGate,
+  shouldTriggerReleaseGate,
+  markReleaseGateAwaitingReview,
+  markReleaseGateFixing,
+  removeTaskFromReleaseGate,
+  buildReleasePrTitle,
+  buildReleasePrBody,
 };

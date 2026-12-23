@@ -138,7 +138,7 @@ async function runScout() {
   }
 
   execFileSync('git', ['add', 'PROPOSALS.md'], { cwd: REPO_ROOT, stdio: 'pipe' });
-  execFileSync('git', ['commit', '-m', 'docs(auto): add scout proposals'], { cwd: REPO_ROOT, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'chore(scout): add new proposals for triage'], { cwd: REPO_ROOT, stdio: 'pipe' });
 
   const lines = [
     '[Busão RMR] Novas propostas do Scout:',

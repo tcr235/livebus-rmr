@@ -3,20 +3,30 @@ import {
   appendCapability,
   appendProposals,
   approveProposal,
+  buildReleasePrBody,
+  buildReleasePrTitle,
   chunkTelegramMessage,
+  createEmptyReleaseGate,
   detectAgyCapabilities,
   discardProposal,
   evaluateQuota,
   formatFailureSnippet,
   getNextPendingTask,
   isQuotaErrorText,
+  markReleaseGateAwaitingReview,
+  markReleaseGateFixing,
+  normalizeCommitMessage,
   parseBacklogTasks,
   parseEnvContent,
   parseProposals,
   parseQuotaOutput,
   parseReviewerOutput,
   parseScoutOutput,
+  parseTelegramCommand,
+  recordTaskInReleaseGate,
+  removeTaskFromReleaseGate,
   runReviewerWithRetry,
+  shouldTriggerReleaseGate,
   updateTaskStatus,
   validateAutomationBranch,
 } from '../../scripts/auto/auto-lib';
@@ -465,6 +475,154 @@ Flags:
         TELEGRAM_BOT_TOKEN: 'abc123',
         AUTO_MIN_SESSION_PCT: '15',
       });
+    });
+  });
+
+  describe('Release Gate, comandos Telegram e Conventional Commits em inglês', () => {
+    it('transiciona estados idle -> awaiting_review -> fixing -> awaiting_review -> idle', () => {
+      let gate = createEmptyReleaseGate('auto/improvements');
+      expect(gate.status).toBe('idle');
+      expect(gate.tasks).toHaveLength(0);
+
+      gate = recordTaskInReleaseGate(
+        gate,
+        {
+          id: 'T01',
+          sha: '1111111abcdef',
+          commitMessage: 'feat(app): add global error boundary',
+          summary: 'Error boundary global implementado.',
+        },
+        '2026-12-23T14:00:00Z'
+      );
+      expect(shouldTriggerReleaseGate(gate, { batchSize: 3, pendingBacklogCount: 5 })).toEqual({
+        trigger: false,
+        reason: 'collecting',
+      });
+
+      gate = recordTaskInReleaseGate(gate, {
+        id: 'T02',
+        sha: '2222222abcdef',
+        commitMessage: 'feat(ui): add legal info modal',
+        summary: 'Modal sobre adicionado.',
+      });
+      gate = recordTaskInReleaseGate(gate, {
+        id: 'T03',
+        sha: '3333333abcdef',
+        commitMessage: 'feat(app): add first-run onboarding',
+        summary: 'Onboarding curto adicionado.',
+      });
+      expect(shouldTriggerReleaseGate(gate, { batchSize: 3, pendingBacklogCount: 4 })).toEqual({
+        trigger: true,
+        reason: 'batch_full',
+      });
+
+      gate = markReleaseGateAwaitingReview(
+        gate,
+        { prNumber: 12, prUrl: 'https://github.com/tcr235/livebus-rmr/pull/12' },
+        '2026-12-23T14:05:00Z'
+      );
+      expect(gate.status).toBe('awaiting_review');
+      expect(gate.prNumber).toBe(12);
+      expect(buildReleasePrTitle(gate.tasks)).toBe('feat(app): deliver autonomous batch T01-T03');
+      expect(buildReleasePrBody(gate)).toContain('T02');
+
+      // Remover uma task específica
+      const removed = removeTaskFromReleaseGate(gate, 'T02');
+      expect(removed.ok).toBe(true);
+      expect(removed.removedTask?.id).toBe('T02');
+      gate = removed.gate;
+      expect(gate.tasks.map((t) => t.id)).toEqual(['T01', 'T03']);
+
+      // Solicitar revisão -> fixing -> conclui correção dispara atualização imediata
+      gate = markReleaseGateFixing(gate, '2026-12-23T14:10:00Z');
+      expect(gate.status).toBe('fixing');
+      gate = recordTaskInReleaseGate(gate, {
+        id: 'T09',
+        sha: '4444444abcdef',
+        commitMessage: 'fix(ui): adjust modal spacing',
+        summary: 'Padding ajustado no modal.',
+      });
+      expect(shouldTriggerReleaseGate(gate, { batchSize: 3, pendingBacklogCount: 4 })).toEqual({
+        trigger: true,
+        reason: 'revision_complete',
+      });
+
+      // Backlog vazio também dispara o Release Gate mesmo com < batchSize
+      const single = recordTaskInReleaseGate(createEmptyReleaseGate(), {
+        id: 'T10',
+        sha: '5555555abcdef',
+        commitMessage: 'fix(routing): handle midnight wrap',
+        summary: 'Ajuste virada de meia-noite.',
+      });
+      expect(buildReleasePrTitle(single.tasks)).toBe('fix(routing): handle midnight wrap');
+      expect(shouldTriggerReleaseGate(single, { batchSize: 3, pendingBacklogCount: 0 })).toEqual({
+        trigger: true,
+        reason: 'backlog_empty',
+      });
+      expect(createEmptyReleaseGate().status).toBe('idle');
+    });
+
+    it('faz parsing de comandos do Telegram incluindo texto livre sem /', () => {
+      expect(parseTelegramCommand('/aprovar_pr')).toEqual({
+        isCommand: true,
+        cmd: '/aprovar_pr',
+        arg: '',
+        raw: '/aprovar_pr',
+      });
+      expect(parseTelegramCommand('/aprovar_pr@BusaoBot Aumentar fonte do botão')).toEqual({
+        isCommand: true,
+        cmd: '/aprovar_pr',
+        arg: 'Aumentar fonte do botão',
+        raw: '/aprovar_pr@BusaoBot Aumentar fonte do botão',
+      });
+      expect(parseTelegramCommand('/revisar_pr Corrigir contraste no modo escuro')).toEqual({
+        isCommand: true,
+        cmd: '/revisar_pr',
+        arg: 'Corrigir contraste no modo escuro',
+        raw: '/revisar_pr Corrigir contraste no modo escuro',
+      });
+      expect(parseTelegramCommand('/reverter T02')).toEqual({
+        isCommand: true,
+        cmd: '/reverter',
+        arg: 'T02',
+        raw: '/reverter T02',
+      });
+      expect(parseTelegramCommand('oi tudo bem?').isCommand).toBe(false);
+    });
+
+    it('suporta tarefas com titlePrefix no backlog e preserva o rótulo ao atualizar status', () => {
+      const base = '# Backlog\n\n- [x] **T08**: Feedback.\n';
+      const added = addBacklogTask(base, 'Aumentar área de toque do botão', {
+        position: 'top',
+        titlePrefix: 'Ajustes pós-PR #12',
+      });
+      expect(added.ok).toBe(true);
+      expect(added.taskId).toBe('T09');
+      expect(added.markdown).toContain('- [ ] **T09 — Ajustes pós-PR #12:** Aumentar área de toque do botão');
+      expect(getNextPendingTask(added.markdown)?.id).toBe('T09');
+
+      const done = updateTaskStatus(added.markdown, 'T09', 'done');
+      expect(done.ok).toBe(true);
+      expect(done.markdown).toContain('- [x] **T09 — Ajustes pós-PR #12:** Aumentar área de toque do botão');
+    });
+
+    it('normaliza e valida Conventional Commits em inglês (limite 72 chars, sem ponto final, fallback)', () => {
+      expect(normalizeCommitMessage('Feat(App): Add global error boundary.', 'T01')).toBe(
+        'feat(app): add global error boundary'
+      );
+      expect(
+        normalizeCommitMessage(
+          'feat(routing): implement a very long descriptive message that exceeds seventy two characters easily',
+          'T02'
+        ).length
+      ).toBeLessThanOrEqual(72);
+      expect(normalizeCommitMessage('Added error boundary without type', 'T03')).toBe(
+        'chore(auto): complete T03'
+      );
+      expect(normalizeCommitMessage('', 'T04')).toBe('chore(auto): complete T04');
+      expect(normalizeCommitMessage('fix(map): prevent crash on null bbox.\nextra body', 'T05')).toBe(
+        'fix(map): prevent crash on null bbox'
+      );
     });
   });
 });

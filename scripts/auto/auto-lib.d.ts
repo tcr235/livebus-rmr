@@ -73,9 +73,41 @@ export interface BacklogTask {
   id: string;
   status: 'pending' | 'done' | 'blocked';
   marker: string;
+  titlePrefix?: string | null;
   description: string;
   lineIndex: number;
   rawLine: string;
+}
+
+export interface ReleaseGateTask {
+  id: string;
+  sha: string;
+  commitMessage: string;
+  summary: string;
+}
+
+export type ReleaseGateStatus = 'idle' | 'awaiting_review' | 'fixing';
+
+export interface ReleaseGateState {
+  status: ReleaseGateStatus;
+  prNumber: number | null;
+  prUrl: string | null;
+  branch: string;
+  tasks: ReleaseGateTask[];
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ReleaseGateTriggerResult {
+  trigger: boolean;
+  reason: 'revision_complete' | 'batch_full' | 'backlog_empty' | 'empty_batch' | 'collecting';
+}
+
+export interface ParsedTelegramCommand {
+  isCommand: boolean;
+  cmd: string;
+  arg: string;
+  raw: string;
 }
 
 export interface ProposalItem {
@@ -106,7 +138,9 @@ export interface ReviewerRetryResult {
 }
 
 export const PROTECTED_BRANCHES: Set<string>;
+export const CONVENTIONAL_COMMIT_TYPES: readonly string[];
 export const REVIEWER_JSON_SCHEMA: Record<string, unknown>;
+export function normalizeCommitMessage(rawMsg: string, fallbackTaskId?: string): string;
 export function chunkTelegramMessage(text: string, maxLen?: number): string[];
 export function parseEnvContent(content: string): Record<string, string>;
 export function validateAutomationBranch(
@@ -145,7 +179,7 @@ export function updateTaskStatus(
 export function addBacklogTask(
   markdown: string,
   description: string,
-  options?: { position?: 'top' | 'bottom' }
+  options?: { position?: 'top' | 'bottom'; titlePrefix?: string | null }
 ): { ok: boolean; taskId: string | null; markdown: string; reason?: string };
 export function parseProposals(markdown: string): ProposalItem[];
 export function getNextProposalId(markdown: string): string;
@@ -178,3 +212,34 @@ export function appendCapability(
   capabilityLine: string | null | undefined,
   dateIso?: string
 ): string;
+export function parseTelegramCommand(rawText: string): ParsedTelegramCommand;
+export function createEmptyReleaseGate(branch?: string): ReleaseGateState;
+export function normalizeReleaseGateState(
+  raw: unknown,
+  defaultBranch?: string
+): ReleaseGateState;
+export function recordTaskInReleaseGate(
+  gate: ReleaseGateState,
+  taskEntry: ReleaseGateTask,
+  nowIso?: string
+): ReleaseGateState;
+export function shouldTriggerReleaseGate(
+  gate: ReleaseGateState,
+  options?: { batchSize?: number; pendingBacklogCount?: number }
+): ReleaseGateTriggerResult;
+export function markReleaseGateAwaitingReview(
+  gate: ReleaseGateState,
+  prInfo: { prNumber: number | null; prUrl: string | null },
+  nowIso?: string
+): ReleaseGateState;
+export function markReleaseGateFixing(
+  gate: ReleaseGateState,
+  nowIso?: string
+): ReleaseGateState;
+export function removeTaskFromReleaseGate(
+  gate: ReleaseGateState,
+  taskId: string,
+  nowIso?: string
+): { ok: boolean; removedTask: ReleaseGateTask | null; gate: ReleaseGateState; reason?: string };
+export function buildReleasePrTitle(tasks: ReleaseGateTask[]): string;
+export function buildReleasePrBody(gate: ReleaseGateState): string;

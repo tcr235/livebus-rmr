@@ -8,14 +8,24 @@ import {
   appendCapability,
   formatFailureSnippet,
   getNextPendingTask,
+  normalizeCommitMessage,
+  parseBacklogTasks,
   parseReviewerOutput,
+  recordTaskInReleaseGate,
   runReviewerWithRetry,
+  shouldTriggerReleaseGate,
   updateTaskStatus,
   validateAutomationBranch,
 } from './auto-lib.js';
 import { loadAutoEnv, runAgyPrompt, withFileLock } from './agy-client.mjs';
 import { checkQuota } from './check-quota.mjs';
 import { sendTelegram } from './notify.mjs';
+import {
+  getBatchSize,
+  loadReleaseGate,
+  openOrUpdateReleaseGate,
+  saveReleaseGate,
+} from './release-gate.mjs';
 
 loadAutoEnv();
 
@@ -35,6 +45,17 @@ const PROTECTED_CONTROL_FILES = [
   'AUTONOMOUS_BACKLOG.md',
   'PROPOSALS.md',
   'docs/CAPABILITIES.md',
+];
+
+const IGNORED_GIT_EXCLUDES = [
+  'AUTONOMOUS_LOG.md',
+  '.auto-loop.lock',
+  '.auto-build.lock',
+  '.auto-md.lock',
+  '.auto-loop.paused',
+  '.auto-loop-state.json',
+  '.auto-release-gate.json',
+  '.telegram-offset',
 ];
 
 function appendLog(message) {
@@ -67,7 +88,8 @@ function isWorktreeClean() {
 
 function revertWorktree() {
   execFileSync('git', ['reset', '--hard', 'HEAD'], { cwd: REPO_ROOT, stdio: 'pipe' });
-  execFileSync('git', ['clean', '-fd'], { cwd: REPO_ROOT, stdio: 'pipe' });
+  const excludeArgs = IGNORED_GIT_EXCLUDES.flatMap((name) => ['-e', name]);
+  execFileSync('git', ['clean', '-fd', ...excludeArgs], { cwd: REPO_ROOT, stdio: 'pipe' });
 }
 
 function restoreControlFiles() {
@@ -230,12 +252,21 @@ function buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry = false }
     '=== NOVOS ARQUIVOS ===',
     diffBundle.newFilesText || '(nenhum novo arquivo)',
     '',
+    '=== PADRÃO OBRIGATÓRIO PARA `commitMessage` (STRICT ENGLISH) ===',
+    '- Escreva `commitMessage` ESTRITAMENTE em INGLÊS no formato Conventional Commits: `<type>(<scope>): <subject>`.',
+    '- Tipos permitidos: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`, `build`, `ci`, `style`.',
+    '- Modo imperativo no presente (`add`, `fix`, `refactor`, `update`, `remove`, `prevent` — nunca `added`, `fixes`, `adding`).',
+    '- Primeira letra do `<subject>` em minúscula, máximo de 72 caracteres no cabeçalho, sem ponto final.',
+    '- Exemplos BONS: `feat(app): add global error boundary recovery screen`, `fix(routing): handle midnight wrap in RAPTOR`.',
+    '- Exemplos RUINS: `feat(ui): adiciona modal sobre.`, `Added error boundary`, `fixes: bug`.',
+    '- Já `summary` e `capabilityAdded` devem continuar em português.',
+    '',
     'RESPONDA EXCLUSIVAMENTE COM UM OBJETO JSON VÁLIDO (sem texto fora do JSON, sem ```json``` e sem chamar ferramentas):',
     '{',
     '  "decision": "APPROVE" | "REQUEST_CHANGES",',
-    '  "commitMessage": "feat(escopo): descrição curta em Conventional Commits",',
+    '  "commitMessage": "feat(scope): short imperative English summary under 72 chars",',
     '  "summary": "resumo de 1 frase em português",',
-    '  "capabilityAdded": "1 linha curta para docs/CAPABILITIES.md ou null",',
+    '  "capabilityAdded": "1 linha curta em português para docs/CAPABILITIES.md ou null",',
     '  "issues": ["problema objetivo 1 se REQUEST_CHANGES"]',
     '}'
   );
@@ -265,7 +296,7 @@ async function handleTaskFailure(task, reason, state) {
     execFileSync('git', ['add', 'AUTONOMOUS_BACKLOG.md'], { cwd: REPO_ROOT, stdio: 'pipe' });
     execFileSync(
       'git',
-      ['commit', '-m', `chore(auto): mark ${task.id} blocked after ${MAX_FAILURES_PER_TASK} failures`],
+      ['commit', '-m', `chore(auto): mark ${task.id} as blocked after ${MAX_FAILURES_PER_TASK} failures`],
       { cwd: REPO_ROOT, stdio: 'pipe' }
     );
     await sendTelegram(
@@ -283,6 +314,14 @@ async function runLoop() {
 
   if (fs.existsSync(PAUSE_FILE)) {
     appendLog('[loop] Pausado via .auto-loop.paused. Nada a fazer.');
+    process.exit(0);
+  }
+
+  const initialGate = loadReleaseGate();
+  if (initialGate.status === 'awaiting_review') {
+    appendLog(
+      `[loop] Release Gate ativo: Aguardando aprovação do PR #${initialGate.prNumber ?? '?'}. Encerrando sem gastar cota.`
+    );
     process.exit(0);
   }
 
@@ -482,8 +521,9 @@ async function runLoop() {
   }
 
   execFileSync('git', ['add', '-A'], { cwd: REPO_ROOT, stdio: 'pipe' });
-  const commitMsg = review.commitMessage || `feat(auto): complete ${task.id}`;
+  const commitMsg = normalizeCommitMessage(review.commitMessage, task.id);
   execFileSync('git', ['commit', '-m', commitMsg], { cwd: REPO_ROOT, stdio: 'pipe' });
+  const commitSha = runGit(['rev-parse', 'HEAD']);
 
   delete state.attemptsByTask[task.id];
   state.lastRunAt = new Date().toISOString();
@@ -491,9 +531,42 @@ async function runLoop() {
   state.lastResult = 'approved';
   saveState(state);
 
-  appendLog(`[ok] ${task.id} concluída e commitada: ${commitMsg}`);
+  appendLog(`[ok] ${task.id} concluída e commitada (${commitSha.slice(0, 7)}): ${commitMsg}`);
+
+  const updatedGate = saveReleaseGate(
+    recordTaskInReleaseGate(loadReleaseGate(), {
+      id: task.id,
+      sha: commitSha,
+      commitMessage: commitMsg,
+      summary: review.summary || task.description,
+    })
+  );
+
+  const remainingPending = fs.existsSync(BACKLOG_FILE)
+    ? parseBacklogTasks(fs.readFileSync(BACKLOG_FILE, 'utf8')).filter((t) => t.status === 'pending').length
+    : 0;
+  const batchSize = getBatchSize();
+  const triggerDecision = shouldTriggerReleaseGate(updatedGate, {
+    batchSize,
+    pendingBacklogCount: remainingPending,
+  });
+
+  if (triggerDecision.trigger) {
+    appendLog(
+      `[loop] Release Gate disparado (${triggerDecision.reason}): lote=${updatedGate.tasks.length}/${batchSize}, pendentes=${remainingPending}.`
+    );
+    const gateResult = await openOrUpdateReleaseGate();
+    if (!gateResult.ok) {
+      appendLog(`[loop] Aviso ao abrir/atualizar Release Gate: ${gateResult.reason}`);
+      await sendTelegram(
+        `[Busão RMR] ${task.id} commitada (${commitMsg}), mas falha no Release Gate: ${gateResult.reason}`
+      );
+    }
+    return;
+  }
+
   await sendTelegram(
-    `[Busão RMR] ${task.id} concluída!\nCommit: ${commitMsg}\nResumo: ${review.summary || task.description}${review.capabilityAdded ? `\nCapacidade adicionada: ${review.capabilityAdded}` : ''}`
+    `[Busão RMR] ${task.id} concluída! (Lote atual: ${updatedGate.tasks.length}/${batchSize})\nCommit: ${commitMsg}\nResumo: ${review.summary || task.description}${review.capabilityAdded ? `\nCapacidade adicionada: ${review.capabilityAdded}` : ''}`
   );
 }
 

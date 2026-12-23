@@ -45,4 +45,5 @@ AUTONOMOUS_LOG.md
 .auto-md.lock
 .auto-loop.paused
 .auto-loop-state.json
+.auto-release-gate.json
 .telegram-offset
