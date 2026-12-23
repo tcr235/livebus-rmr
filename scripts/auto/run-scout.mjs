@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import {
+  appendProposals,
+  parseScoutOutput,
+  validateAutomationBranch,
+} from './auto-lib.js';
+import { loadAutoEnv, runAgyPrompt, withFileLock } from './agy-client.mjs';
+import { checkQuota } from './check-quota.mjs';
+import { sendTelegram } from './notify.mjs';
+
+loadAutoEnv();
+
+const REPO_ROOT = path.resolve(process.env.AUTO_WORKDIR || process.cwd());
+const CAPABILITIES_FILE = path.join(REPO_ROOT, 'docs', 'CAPABILITIES.md');
+const BACKLOG_FILE = path.join(REPO_ROOT, 'AUTONOMOUS_BACKLOG.md');
+const PROPOSALS_FILE = path.join(REPO_ROOT, 'PROPOSALS.md');
+const PAUSE_FILE = path.join(REPO_ROOT, '.auto-loop.paused');
+const MD_LOCK_FILE = path.join(REPO_ROOT, '.auto-md.lock');
+const REQUIRED_BRANCH = process.env.AUTO_BRANCH || 'auto/improvements';
+
+function runGit(args) {
+  return execFileSync('git', args, {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function buildScoutPrompt(capabilitiesMd, backlogMd, proposalsMd) {
+  return [
+    'Você é o Agente 1 (Scout — Pesquisador econômico) do aplicativo Android Busão RMR (Recife e Olinda, PE).',
+    '',
+    'REGRAS ESTRITAS DE ECONOMIA DE TOKENS:',
+    '- NÃO leia nenhum arquivo do código-fonte (`src/`, `scripts/`, `plugins/`, etc.).',
+    '- NÃO execute comandos de terminal.',
+    '- Baseie-se EXCLUSIVAMENTE nos 3 documentos compactos fornecidos abaixo.',
+    '',
+    'OBJETIVO:',
+    'Proponha exatamente 3 melhorias NOVAS (não duplicadas do backlog nem das propostas existentes), inspiradas em boas práticas de apps como Transit, Citymapper, Moovit e CittaMobi, respeitando as restrições do Busão RMR (Android, offline-first, gratuito, sem Google Maps pago, sem backend pago, focado em Recife e Olinda).',
+    '',
+    '=== docs/CAPABILITIES.md ===',
+    capabilitiesMd,
+    '',
+    '=== AUTONOMOUS_BACKLOG.md ===',
+    backlogMd,
+    '',
+    '=== PROPOSALS.md ===',
+    proposalsMd,
+    '',
+    'RESPONDA EXCLUSIVAMENTE COM UM OBJETO JSON VÁLIDO:',
+    '{',
+    '  "proposals": [',
+    '    { "title": "Título curto", "description": "Escopo objetivo, valor ao passageiro e como testar" }',
+    '  ]',
+    '}',
+  ].join('\n');
+}
+
+async function runScout() {
+  const dryRun = process.argv.includes('--dry-run');
+
+  if (fs.existsSync(PAUSE_FILE)) {
+    console.log('[scout] Automação pausada via .auto-loop.paused.');
+    process.exit(0);
+  }
+
+  const branch = runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const branchCheck = validateAutomationBranch(branch, REQUIRED_BRANCH);
+  if (!branchCheck.ok) {
+    console.error(`[scout] ABORTADO: ${branchCheck.reason}`);
+    process.exit(1);
+  }
+
+  const status = runGit(['status', '--porcelain']);
+  if (status.length > 0) {
+    console.error('[scout] ABORTADO: worktree sujo.');
+    process.exit(1);
+  }
+
+  const quota = checkQuota();
+  if (quota.exitCode === 2) {
+    console.log(`[scout] Cota abaixo da reserva: ${quota.reason}`);
+    process.exit(0);
+  }
+  if (!quota.ok) {
+    console.error(`[scout] ERRO de cota (exit ${quota.exitCode}): ${quota.reason}`);
+    process.exit(1);
+  }
+
+  const capabilitiesMd = fs.existsSync(CAPABILITIES_FILE) ? fs.readFileSync(CAPABILITIES_FILE, 'utf8') : '';
+  const backlogMd = fs.existsSync(BACKLOG_FILE) ? fs.readFileSync(BACKLOG_FILE, 'utf8') : '';
+  const proposalsMd = fs.existsSync(PROPOSALS_FILE) ? fs.readFileSync(PROPOSALS_FILE, 'utf8') : '';
+
+  if (dryRun) {
+    console.log(`[scout] --dry-run OK. Tamanho do prompt ~${capabilitiesMd.length + backlogMd.length + proposalsMd.length} chars.`);
+    process.exit(0);
+  }
+
+  const run = runAgyPrompt({
+    prompt: buildScoutPrompt(capabilitiesMd, backlogMd, proposalsMd),
+    cwd: REPO_ROOT,
+    mode: 'readonly',
+    model: process.env.AUTO_SCOUT_MODEL || process.env.AUTO_REVIEWER_MODEL || null,
+  });
+
+  if (run.isQuotaError) {
+    console.log('[scout] Cota esgotada durante pesquisa. Nada foi alterado.');
+    process.exit(0);
+  }
+  if (!run.ok) {
+    console.error(`[scout] Falha ao executar agy (exit ${run.exitCode}): ${run.stderr}`);
+    process.exit(1);
+  }
+
+  const parsed = parseScoutOutput(run.stdout);
+  if (!parsed.ok) {
+    console.error(`[scout] Saída inválida: ${parsed.reason}`);
+    process.exit(1);
+  }
+
+  let added = [];
+  await withFileLock(MD_LOCK_FILE, async () => {
+    const latest = fs.existsSync(PROPOSALS_FILE) ? fs.readFileSync(PROPOSALS_FILE, 'utf8') : '# Propostas\n\n## Propostas\n';
+    const result = appendProposals(latest, parsed.proposals.slice(0, 3));
+    if (result.ok) {
+      fs.writeFileSync(PROPOSALS_FILE, result.markdown, 'utf8');
+      added = result.added;
+    }
+  });
+
+  if (added.length === 0) {
+    console.log('[scout] Nenhuma proposta adicionada.');
+    process.exit(0);
+  }
+
+  execFileSync('git', ['add', 'PROPOSALS.md'], { cwd: REPO_ROOT, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'docs(auto): add scout proposals'], { cwd: REPO_ROOT, stdio: 'pipe' });
+
+  const lines = [
+    '[Busão RMR] Novas propostas do Scout:',
+    '',
+    ...added.map((item) => `• ${item.id}: ${item.body}`),
+    '',
+    'Responda com /aprovar Pxx ou /descartar Pxx',
+  ];
+  await sendTelegram(lines.join('\n'));
+  console.log(`[scout] ${added.length} proposta(s) registrada(s) em PROPOSALS.md.`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runScout().catch((err) => {
+    console.error(`[scout] ERRO fatal: ${err.message}`);
+    process.exit(1);
+  });
+}

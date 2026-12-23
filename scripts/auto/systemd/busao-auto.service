@@ -1,0 +1,14 @@
+[Unit]
+Description=Busão RMR — Loop Autônomo (Builder + Portão + Reviewer)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=__WORKDIR__
+EnvironmentFile=__ENV_FILE__
+Environment=PATH=__PATH__
+ExecStart=/usr/bin/env bash __WORKDIR__/scripts/auto/cron-wrapper.sh
+TimeoutStartSec=30min
+StandardOutput=journal
+StandardError=journal

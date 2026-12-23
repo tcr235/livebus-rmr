@@ -1,0 +1,10 @@
+[Unit]
+Description=Busão RMR — Timer do Scout (domingos às 10h)
+
+[Timer]
+OnCalendar=Sun *-*-* 10:00:00
+Persistent=true
+Unit=busao-scout.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,150 @@
+export interface BranchValidationResult {
+  ok: boolean;
+  branch: string;
+  reason: string | null;
+}
+
+export interface AgyCapabilities {
+  hasPrintFlag: boolean;
+  printFlag: '-p' | '--print' | '--prompt' | null;
+  hasSandboxFlag: boolean;
+  hasModeFlag: boolean;
+  hasModelFlag: boolean;
+  hasEffortFlag: boolean;
+  hasOutputFormatFlag: boolean;
+  hasUsageSubcommand: boolean;
+  hasJsonFlag: boolean;
+}
+
+export interface QuotaBucket {
+  id: string;
+  group: string;
+  window: 'session' | 'weekly' | 'unknown';
+  remainingPct: number;
+  resetTime: string | null;
+}
+
+export interface ParsedQuota {
+  ok: boolean;
+  format: 'json' | 'stream-json' | 'json-flat' | 'text' | 'empty' | 'unknown';
+  sessionPct: number | null;
+  weeklyPct: number | null;
+  buckets: QuotaBucket[];
+  rawSummary: string;
+  reason?: string;
+}
+
+export interface QuotaEvaluation {
+  ok: boolean;
+  status: 'ok' | 'low_quota' | 'error';
+  exitCode: 0 | 1 | 2;
+  reason: string;
+  sessionPct: number | null;
+  weeklyPct: number | null;
+}
+
+export interface ReviewerDecision {
+  decision: 'APPROVE' | 'REQUEST_CHANGES';
+  commitMessage: string;
+  summary: string;
+  capabilityAdded: string | null;
+  issues: string[];
+}
+
+export interface ReviewerParseResult {
+  ok: boolean;
+  value?: ReviewerDecision;
+  reason?: string;
+}
+
+export interface ScoutProposalInput {
+  title: string;
+  description: string;
+}
+
+export interface ScoutParseResult {
+  ok: boolean;
+  proposals?: ScoutProposalInput[];
+  reason?: string;
+}
+
+export interface BacklogTask {
+  id: string;
+  status: 'pending' | 'done' | 'blocked';
+  marker: string;
+  description: string;
+  lineIndex: number;
+  rawLine: string;
+}
+
+export interface ProposalItem {
+  id: string;
+  status: 'pending' | 'approved' | 'discarded';
+  marker: string;
+  text: string;
+  lineIndex: number;
+  rawLine: string;
+}
+
+export const PROTECTED_BRANCHES: Set<string>;
+export function chunkTelegramMessage(text: string, maxLen?: number): string[];
+export function parseEnvContent(content: string): Record<string, string>;
+export function validateAutomationBranch(
+  branchName: string,
+  requiredBranch?: string
+): BranchValidationResult;
+export function detectAgyCapabilities(helpText: string): AgyCapabilities;
+export function parseQuotaOutput(rawStdout: string): ParsedQuota;
+export function evaluateQuota(
+  parsed: ParsedQuota,
+  thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
+): QuotaEvaluation;
+export function isQuotaErrorText(text: string): boolean;
+export function extractJsonObject(rawOutput: string): Record<string, unknown> | null;
+export function parseReviewerOutput(rawOutput: string): ReviewerParseResult;
+export function parseScoutOutput(rawOutput: string): ScoutParseResult;
+export function parseBacklogTasks(markdown: string): BacklogTask[];
+export function getNextPendingTask(markdown: string): BacklogTask | null;
+export function getNextTaskId(markdown: string): string;
+export function updateTaskStatus(
+  markdown: string,
+  taskId: string,
+  newStatus: 'pending' | 'done' | 'blocked' | ' ' | 'x' | '!',
+  note?: string
+): { ok: boolean; markdown: string; reason?: string };
+export function addBacklogTask(
+  markdown: string,
+  description: string,
+  options?: { position?: 'top' | 'bottom' }
+): { ok: boolean; taskId: string | null; markdown: string; reason?: string };
+export function parseProposals(markdown: string): ProposalItem[];
+export function getNextProposalId(markdown: string): string;
+export function appendProposals(
+  markdown: string,
+  newProposals: ScoutProposalInput[]
+): {
+  ok: boolean;
+  added: { id: string; title: string; description: string; body: string }[];
+  markdown: string;
+};
+export function approveProposal(
+  proposalsMd: string,
+  backlogMd: string,
+  proposalId: string
+): {
+  ok: boolean;
+  proposalsMd: string;
+  backlogMd: string;
+  taskId: string | null;
+  proposalText?: string;
+  reason?: string;
+};
+export function discardProposal(
+  proposalsMd: string,
+  proposalId: string
+): { ok: boolean; proposalsMd: string; reason?: string };
+export function appendCapability(
+  capabilitiesMd: string,
+  capabilityLine: string | null | undefined,
+  dateIso?: string
+): string;

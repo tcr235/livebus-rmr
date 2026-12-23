@@ -1,0 +1,18 @@
+[Unit]
+Description=Busão RMR — Bot Privado do Telegram (long polling)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__WORKDIR__
+EnvironmentFile=__ENV_FILE__
+Environment=PATH=__PATH__
+ExecStart=__NODE_BIN__ __WORKDIR__/scripts/auto/telegram-bot.mjs
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

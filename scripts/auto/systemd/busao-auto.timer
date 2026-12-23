@@ -1,0 +1,11 @@
+[Unit]
+Description=Busão RMR — Timer do Loop Autônomo (a cada 20 min)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=20min
+Persistent=true
+Unit=busao-auto.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,893 @@
+'use strict';
+
+/**
+ * Biblioteca pura (zero dependências) para a automação local v2 do Busão RMR.
+ * Escrita em CommonJS para compatibilidade direta com Node v22 ESM (.mjs)
+ * e com o transform padrão do Jest (jest-expo) sem alterar package.json/jest.config.js.
+ */
+
+const PROTECTED_BRANCHES = new Set(['main', 'master', 'HEAD', '']);
+
+/**
+ * Quebra textos longos em blocos de até maxLen caracteres respeitando quebras de linha.
+ * @param {string} text
+ * @param {number} [maxLen=3800]
+ * @returns {string[]}
+ */
+function chunkTelegramMessage(text, maxLen = 3800) {
+  const safeMax = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 3800;
+  const input = String(text ?? '');
+  if (!input) {
+    return [];
+  }
+  if (input.length <= safeMax) {
+    return [input];
+  }
+
+  const chunks = [];
+  let remaining = input;
+  while (remaining.length > safeMax) {
+    let splitIdx = remaining.lastIndexOf('\n', safeMax);
+    if (splitIdx <= 0) {
+      splitIdx = remaining.lastIndexOf(' ', safeMax);
+    }
+    if (splitIdx <= 0) {
+      splitIdx = safeMax;
+    }
+    chunks.push(remaining.slice(0, splitIdx).trimEnd());
+    remaining = remaining.slice(splitIdx).replace(/^\n+/, '');
+  }
+  if (remaining.length > 0) {
+    chunks.push(remaining);
+  }
+  return chunks.filter((part) => part.length > 0);
+}
+
+/**
+ * Faz parsing simples de arquivo .env (sem expansão shell arbitrária).
+ * @param {string} content
+ * @returns {Record<string, string>}
+ */
+function parseEnvContent(content) {
+  const result = {};
+  const lines = String(content ?? '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) {
+      continue;
+    }
+    const normalized = line.startsWith('export ') ? line.slice(7).trim() : line;
+    const eqIndex = normalized.indexOf('=');
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const key = normalized.slice(0, eqIndex).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      continue;
+    }
+    let value = normalized.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+/**
+ * Garante que a automação nunca opere em main/master/detached HEAD nem fora da branch isolada.
+ * @param {string} branchName
+ * @param {string} [requiredBranch='auto/improvements']
+ */
+function validateAutomationBranch(branchName, requiredBranch = 'auto/improvements') {
+  const current = String(branchName ?? '').trim();
+  const required = String(requiredBranch ?? 'auto/improvements').trim();
+
+  if (!current || current === 'HEAD') {
+    return {
+      ok: false,
+      branch: current,
+      reason: 'HEAD destacado ou branch indefinida. Abortando por segurança.',
+    };
+  }
+  if (PROTECTED_BRANCHES.has(current)) {
+    return {
+      ok: false,
+      branch: current,
+      reason: `Branch protegida detectada (${current}). A automação exige a branch isolada "${required}".`,
+    };
+  }
+  if (required && current !== required) {
+    return {
+      ok: false,
+      branch: current,
+      reason: `Branch atual "${current}" difere da branch de automação esperada "${required}".`,
+    };
+  }
+  return { ok: true, branch: current, reason: null };
+}
+
+/**
+ * Detecta flags e subcomandos suportados a partir da saída real de `agy --help`.
+ * @param {string} helpText
+ */
+function detectAgyCapabilities(helpText) {
+  const text = String(helpText ?? '');
+  const hasPrintFlag = /(?:^|\s)-p(?:[,\s=]|$)|--print\b|--prompt\b/m.test(text);
+  const printFlag = /(?:^|\s)-p(?:[,\s=]|$)/m.test(text)
+    ? '-p'
+    : /--print\b/.test(text)
+      ? '--print'
+      : /--prompt\b/.test(text)
+        ? '--prompt'
+        : null;
+
+  return {
+    hasPrintFlag,
+    printFlag,
+    hasSandboxFlag: /--sandbox\b/.test(text),
+    hasModeFlag: /--mode\b/.test(text),
+    hasModelFlag: /--model\b/.test(text),
+    hasEffortFlag: /--effort\b/.test(text),
+    hasOutputFormatFlag: /--output-format\b/.test(text),
+    hasUsageSubcommand: /(?:^|\s)usage(?:\s|$)/m.test(text),
+    hasJsonFlag: /--json\b/.test(text),
+  };
+}
+
+/**
+ * Converte fração (0..1) ou percentual (0..100) em percentual arredondado [0, 100].
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function normalizePct(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  const pct = value >= 0 && value <= 1 ? value * 100 : value;
+  return Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
+}
+
+function classifyBucketWindow(idOrLabel) {
+  const key = String(idOrLabel ?? '').toLowerCase();
+  if (/week|weekly|7d|seman/.test(key)) {
+    return 'weekly';
+  }
+  if (/session|5h|hour|hourly|day|daily|burst|window|sess[aã]o/.test(key)) {
+    return 'session';
+  }
+  return 'unknown';
+}
+
+function extractBucketsFromObject(obj) {
+  if (!obj || typeof obj !== 'object') {
+    return [];
+  }
+  const candidateGroups =
+    obj?.command?.data?.groups ??
+    obj?.data?.groups ??
+    obj?.groups ??
+    null;
+
+  const collected = [];
+  if (Array.isArray(candidateGroups)) {
+    for (const group of candidateGroups) {
+      const groupName = group?.id ?? group?.name ?? group?.label ?? '';
+      const groupBuckets = Array.isArray(group?.buckets) ? group.buckets : [];
+      for (const b of groupBuckets) {
+        const pct =
+          normalizePct(b?.remaining_fraction) ??
+          normalizePct(b?.remainingFraction) ??
+          normalizePct(b?.remaining_pct) ??
+          normalizePct(b?.remainingPct) ??
+          normalizePct(b?.remainingPercent);
+        if (pct !== null) {
+          collected.push({
+            id: String(b?.id ?? b?.name ?? groupName ?? 'bucket'),
+            group: String(groupName),
+            window: classifyBucketWindow(`${groupName} ${b?.id ?? ''} ${b?.window ?? ''} ${b?.label ?? ''}`),
+            remainingPct: pct,
+            resetTime: b?.reset_time ?? b?.resetTime ?? null,
+          });
+        }
+      }
+    }
+  }
+
+  const directBuckets = obj?.buckets ?? obj?.command?.data?.buckets ?? obj?.data?.buckets;
+  if (collected.length === 0 && Array.isArray(directBuckets)) {
+    for (const b of directBuckets) {
+      const pct =
+        normalizePct(b?.remaining_fraction) ??
+        normalizePct(b?.remainingFraction) ??
+        normalizePct(b?.remaining_pct) ??
+        normalizePct(b?.remainingPct) ??
+        normalizePct(b?.remainingPercent);
+      if (pct !== null) {
+        collected.push({
+          id: String(b?.id ?? b?.name ?? 'bucket'),
+          group: '',
+          window: classifyBucketWindow(`${b?.id ?? ''} ${b?.window ?? ''} ${b?.label ?? ''}`),
+          remainingPct: pct,
+          resetTime: b?.reset_time ?? b?.resetTime ?? null,
+        });
+      }
+    }
+  }
+  return collected;
+}
+
+function summarizeWindowPcts(buckets) {
+  let sessionPct = null;
+  let weeklyPct = null;
+
+  for (const b of buckets) {
+    if (b.window === 'session') {
+      sessionPct = sessionPct === null ? b.remainingPct : Math.min(sessionPct, b.remainingPct);
+    } else if (b.window === 'weekly') {
+      weeklyPct = weeklyPct === null ? b.remainingPct : Math.min(weeklyPct, b.remainingPct);
+    }
+  }
+
+  // Se nenhum bucket tiver rótulo explícito de janela, usa o menor valor como conservador.
+  if (sessionPct === null && weeklyPct === null && buckets.length > 0) {
+    const minVal = Math.min(...buckets.map((b) => b.remainingPct));
+    sessionPct = minVal;
+  }
+
+  return { sessionPct, weeklyPct };
+}
+
+/**
+ * Faz parsing resiliente da saída de `agy usage --json` (JSON, NDJSON stream-json, plano ou texto).
+ * @param {string} rawStdout
+ */
+function parseQuotaOutput(rawStdout) {
+  const raw = String(rawStdout ?? '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      format: 'empty',
+      sessionPct: null,
+      weeklyPct: null,
+      buckets: [],
+      rawSummary: '',
+      reason: 'Saída vazia ao consultar cota do agy.',
+    };
+  }
+
+  // 1) Tenta JSON único (agy usage --json / --output-format json)
+  const jsonCandidates = [raw];
+  const ndjsonLines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('{') && l.endsWith('}'));
+  if (ndjsonLines.length > 1) {
+    // stream-json costuma emitir command_result + result
+    jsonCandidates.push(...ndjsonLines.slice().reverse());
+  }
+
+  for (const candidate of jsonCandidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      const buckets = extractBucketsFromObject(parsed);
+      if (buckets.length > 0) {
+        const { sessionPct, weeklyPct } = summarizeWindowPcts(buckets);
+        return {
+          ok: true,
+          format: ndjsonLines.length > 1 && candidate !== raw ? 'stream-json' : 'json',
+          sessionPct,
+          weeklyPct,
+          buckets,
+          rawSummary: buckets.map((b) => `${b.id}: ${b.remainingPct}%`).join(', '),
+        };
+      }
+
+      // Formato plano alternativo: { session, weekly } ou { sessionPct, weeklyPct }
+      const sessionFlat =
+        normalizePct(parsed?.sessionPct) ??
+        normalizePct(parsed?.session_pct) ??
+        normalizePct(parsed?.session?.remainingPct) ??
+        normalizePct(parsed?.session?.remaining_fraction) ??
+        normalizePct(parsed?.session);
+      const weeklyFlat =
+        normalizePct(parsed?.weeklyPct) ??
+        normalizePct(parsed?.weekly_pct) ??
+        normalizePct(parsed?.weekly?.remainingPct) ??
+        normalizePct(parsed?.weekly?.remaining_fraction) ??
+        normalizePct(parsed?.weekly);
+
+      if (sessionFlat !== null || weeklyFlat !== null) {
+        const syntheticBuckets = [];
+        if (sessionFlat !== null) {
+          syntheticBuckets.push({ id: 'session', group: '', window: 'session', remainingPct: sessionFlat, resetTime: null });
+        }
+        if (weeklyFlat !== null) {
+          syntheticBuckets.push({ id: 'weekly', group: '', window: 'weekly', remainingPct: weeklyFlat, resetTime: null });
+        }
+        return {
+          ok: true,
+          format: 'json-flat',
+          sessionPct: sessionFlat,
+          weeklyPct: weeklyFlat,
+          buckets: syntheticBuckets,
+          rawSummary: `session: ${sessionFlat ?? 'n/a'}%, weekly: ${weeklyFlat ?? 'n/a'}%`,
+        };
+      }
+    } catch {
+      // continua para fallback de texto
+    }
+  }
+
+  // 2) Fallback textual (ex.: `agy usage` sem JSON)
+  const sessionMatch = raw.match(/(?:session|sess[aã]o|5h|daily)[^\n%]{0,40}?(\d{1,3}(?:\.\d+)?)\s*%/i);
+  const weeklyMatch = raw.match(/(?:weekly|semanal|7d|week)[^\n%]{0,40}?(\d{1,3}(?:\.\d+)?)\s*%/i);
+
+  const sessionPct = sessionMatch ? Math.min(100, Number(sessionMatch[1])) : null;
+  const weeklyPct = weeklyMatch ? Math.min(100, Number(weeklyMatch[1])) : null;
+
+  if (sessionPct !== null || weeklyPct !== null) {
+    const buckets = [];
+    if (sessionPct !== null) {
+      buckets.push({ id: 'session', group: '', window: 'session', remainingPct: sessionPct, resetTime: null });
+    }
+    if (weeklyPct !== null) {
+      buckets.push({ id: 'weekly', group: '', window: 'weekly', remainingPct: weeklyPct, resetTime: null });
+    }
+    return {
+      ok: true,
+      format: 'text',
+      sessionPct,
+      weeklyPct,
+      buckets,
+      rawSummary: `session: ${sessionPct ?? 'n/a'}%, weekly: ${weeklyPct ?? 'n/a'}%`,
+    };
+  }
+
+  return {
+    ok: false,
+    format: 'unknown',
+    sessionPct: null,
+    weeklyPct: null,
+    buckets: [],
+    rawSummary: raw.slice(0, 200),
+    reason: 'Formato de cota do agy não reconhecido.',
+  };
+}
+
+/**
+ * Avalia se a cota parsed atende às reservas mínimas configuradas.
+ * Códigos de saída: 0 = OK, 2 = abaixo da reserva, 1 = erro de parsing.
+ */
+function evaluateQuota(parsed, thresholds = {}) {
+  const minSessionPct = Number.isFinite(thresholds.minSessionPct) ? thresholds.minSessionPct : 15;
+  const minWeeklyPct = Number.isFinite(thresholds.minWeeklyPct) ? thresholds.minWeeklyPct : 20;
+
+  if (!parsed || !parsed.ok) {
+    return {
+      ok: false,
+      status: 'error',
+      exitCode: 1,
+      reason: parsed?.reason ?? 'Falha ao ler cota do agy.',
+      sessionPct: null,
+      weeklyPct: null,
+    };
+  }
+
+  if (parsed.sessionPct !== null && parsed.sessionPct < minSessionPct) {
+    return {
+      ok: false,
+      status: 'low_quota',
+      exitCode: 2,
+      reason: `Cota de sessão (${parsed.sessionPct}%) abaixo da reserva mínima (${minSessionPct}%).`,
+      sessionPct: parsed.sessionPct,
+      weeklyPct: parsed.weeklyPct,
+    };
+  }
+
+  if (parsed.weeklyPct !== null && parsed.weeklyPct < minWeeklyPct) {
+    return {
+      ok: false,
+      status: 'low_quota',
+      exitCode: 2,
+      reason: `Cota semanal (${parsed.weeklyPct}%) abaixo da reserva mínima (${minWeeklyPct}%).`,
+      sessionPct: parsed.sessionPct,
+      weeklyPct: parsed.weeklyPct,
+    };
+  }
+
+  return {
+    ok: true,
+    status: 'ok',
+    exitCode: 0,
+    reason: `Cota OK (sessão: ${parsed.sessionPct ?? 'n/a'}%, semanal: ${parsed.weeklyPct ?? 'n/a'}%).`,
+    sessionPct: parsed.sessionPct,
+    weeklyPct: parsed.weeklyPct,
+  };
+}
+
+/**
+ * Detecta mensagens típicas de esgotamento de cota / rate limit.
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isQuotaErrorText(text) {
+  const sample = String(text ?? '').toLowerCase();
+  if (!sample) {
+    return false;
+  }
+  return /resource_exhausted|quota\s*(exceeded|exhausted|limit|reached)|rate[\s_-]?limit|\b429\b|too many requests|usage limit|limit reached|cota\s+(esgotada|excedida|atingida)/.test(
+    sample
+  );
+}
+
+/**
+ * Extrai o primeiro objeto JSON válido de texto puro, bloco ```json``` ou texto com prosa.
+ * @param {string} rawOutput
+ */
+function extractJsonObject(rawOutput) {
+  const raw = String(rawOutput ?? '').trim();
+  if (!raw) {
+    return null;
+  }
+
+  try {
+    const direct = JSON.parse(raw);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct;
+    }
+  } catch {
+    // tenta extrair bloco cercado por markdown ou chaves balanceadas
+  }
+
+  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    try {
+      const fenced = JSON.parse(fenceMatch[1].trim());
+      if (fenced && typeof fenced === 'object' && !Array.isArray(fenced)) {
+        return fenced;
+      }
+    } catch {
+      // continua para extração por chaves
+    }
+  }
+
+  const start = raw.indexOf('{');
+  if (start === -1) {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        const candidate = raw.slice(start, i + 1);
+        try {
+          const parsed = JSON.parse(candidate);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Faz parsing e valida o contrato JSON estruturado do Agente 3 (Reviewer).
+ * @param {string} rawOutput
+ */
+function parseReviewerOutput(rawOutput) {
+  const obj = extractJsonObject(rawOutput);
+  if (!obj) {
+    return { ok: false, reason: 'JSON estruturado não encontrado na resposta do Reviewer.' };
+  }
+
+  const decision = typeof obj.decision === 'string' ? obj.decision.trim().toUpperCase() : '';
+  if (decision !== 'APPROVE' && decision !== 'REQUEST_CHANGES') {
+    return {
+      ok: false,
+      reason: `Campo "decision" inválido: "${String(obj.decision ?? '')}". Esperado APPROVE ou REQUEST_CHANGES.`,
+    };
+  }
+
+  const commitMessage =
+    typeof obj.commitMessage === 'string' && obj.commitMessage.trim()
+      ? obj.commitMessage.trim()
+      : 'chore: apply autonomous improvement';
+
+  const summary = typeof obj.summary === 'string' ? obj.summary.trim() : '';
+
+  const capabilityAdded =
+    obj.capabilityAdded === null || obj.capabilityAdded === undefined
+      ? null
+      : typeof obj.capabilityAdded === 'string' && obj.capabilityAdded.trim()
+        ? obj.capabilityAdded.trim()
+        : null;
+
+  const issues = Array.isArray(obj.issues)
+    ? obj.issues.map((item) => String(item).trim()).filter((item) => item.length > 0)
+    : [];
+
+  return {
+    ok: true,
+    value: {
+      decision,
+      commitMessage,
+      summary,
+      capabilityAdded,
+      issues,
+    },
+  };
+}
+
+/**
+ * Faz parsing da saída JSON do Agente 1 (Scout) contendo propostas.
+ * @param {string} rawOutput
+ */
+function parseScoutOutput(rawOutput) {
+  const obj = extractJsonObject(rawOutput);
+  if (!obj || !Array.isArray(obj.proposals)) {
+    return { ok: false, reason: 'Campo "proposals" ausente ou inválido na resposta do Scout.' };
+  }
+
+  const proposals = [];
+  for (const item of obj.proposals) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    const description = typeof item.description === 'string' ? item.description.trim() : '';
+    if (title && description) {
+      proposals.push({ title, description });
+    }
+  }
+
+  if (proposals.length === 0) {
+    return { ok: false, reason: 'Nenhuma proposta válida retornada pelo Scout.' };
+  }
+
+  return { ok: true, proposals: proposals.slice(0, 5) };
+}
+
+const TASK_LINE_RE = /^-\s+\[([ xX!])\]\s+\*\*(T\d+)\*\*:\s*(.+)$/;
+const PROPOSAL_LINE_RE = /^-\s+\[([ xX\-])\]\s+\*\*(P\d+)\*\*:\s*(.+)$/;
+
+function parseBacklogTasks(markdown) {
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  const tasks = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const match = line.match(TASK_LINE_RE);
+    if (match) {
+      const marker = match[1].toLowerCase();
+      tasks.push({
+        id: match[2],
+        status: marker === ' ' ? 'pending' : marker === 'x' ? 'done' : 'blocked',
+        marker: match[1],
+        description: match[3].trim(),
+        lineIndex: i,
+        rawLine: line,
+      });
+    }
+  }
+  return tasks;
+}
+
+function getNextPendingTask(markdown) {
+  return parseBacklogTasks(markdown).find((t) => t.status === 'pending') ?? null;
+}
+
+function getNextTaskId(markdown) {
+  const tasks = parseBacklogTasks(markdown);
+  let maxNum = 0;
+  for (const task of tasks) {
+    const num = Number.parseInt(task.id.slice(1), 10);
+    if (Number.isFinite(num) && num > maxNum) {
+      maxNum = num;
+    }
+  }
+  return `T${String(maxNum + 1).padStart(2, '0')}`;
+}
+
+function updateTaskStatus(markdown, taskId, newStatus, note) {
+  const targetMarker =
+    newStatus === 'done' || newStatus === 'x'
+      ? 'x'
+      : newStatus === 'blocked' || newStatus === '!'
+        ? '!'
+        : ' ';
+
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  let updated = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(TASK_LINE_RE);
+    if (match && match[2].toUpperCase() === String(taskId).toUpperCase()) {
+      const suffix = note && String(note).trim() ? ` _(nota: ${String(note).trim()})_` : '';
+      lines[i] = `- [${targetMarker}] **${match[2]}**: ${match[3].trim()}${suffix}`;
+      updated = true;
+      break;
+    }
+  }
+
+  if (!updated) {
+    return { ok: false, markdown: String(markdown ?? ''), reason: `Tarefa ${taskId} não encontrada.` };
+  }
+  return { ok: true, markdown: lines.join('\n') };
+}
+
+function addBacklogTask(markdown, description, options = {}) {
+  const text = String(description ?? '').trim();
+  if (!text) {
+    return { ok: false, markdown: String(markdown ?? ''), taskId: null, reason: 'Descrição vazia.' };
+  }
+
+  const base = String(markdown ?? '');
+  const taskId = getNextTaskId(base);
+  const newLine = `- [ ] **${taskId}**: ${text}`;
+  const position = options.position === 'top' ? 'top' : 'bottom';
+  const lines = base.split(/\r?\n/);
+
+  if (position === 'top') {
+    const firstTaskIdx = lines.findIndex((l) => TASK_LINE_RE.test(l));
+    if (firstTaskIdx >= 0) {
+      lines.splice(firstTaskIdx, 0, newLine);
+    } else {
+      lines.push(newLine);
+    }
+  } else {
+    let lastTaskIdx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (TASK_LINE_RE.test(lines[i])) {
+        lastTaskIdx = i;
+      }
+    }
+    if (lastTaskIdx >= 0) {
+      lines.splice(lastTaskIdx + 1, 0, newLine);
+    } else {
+      if (lines.length > 0 && lines[lines.length - 1] !== '') {
+        lines.push('');
+      }
+      lines.push(newLine);
+    }
+  }
+
+  const output = lines.join('\n');
+  return {
+    ok: true,
+    taskId,
+    markdown: output.endsWith('\n') ? output : `${output}\n`,
+  };
+}
+
+function parseProposals(markdown) {
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  const proposals = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const match = line.match(PROPOSAL_LINE_RE);
+    if (match) {
+      const marker = match[1].toLowerCase();
+      proposals.push({
+        id: match[2],
+        status: marker === ' ' ? 'pending' : marker === 'x' ? 'approved' : 'discarded',
+        marker: match[1],
+        text: match[3].trim(),
+        lineIndex: i,
+        rawLine: line,
+      });
+    }
+  }
+  return proposals;
+}
+
+function getNextProposalId(markdown) {
+  const proposals = parseProposals(markdown);
+  let maxNum = 0;
+  for (const p of proposals) {
+    const num = Number.parseInt(p.id.slice(1), 10);
+    if (Number.isFinite(num) && num > maxNum) {
+      maxNum = num;
+    }
+  }
+  return `P${String(maxNum + 1).padStart(2, '0')}`;
+}
+
+function appendProposals(markdown, newProposals) {
+  const base = String(markdown ?? '');
+  const list = Array.isArray(newProposals) ? newProposals : [];
+  const added = [];
+
+  const lines = base.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] !== '') {
+    lines.push('');
+  }
+
+  for (const item of list) {
+    const title = String(item?.title ?? '').trim();
+    const description = String(item?.description ?? '').trim();
+    if (!title && !description) {
+      continue;
+    }
+    const id = getNextProposalId(lines.join('\n'));
+    const body = title && description ? `${title} — ${description}` : title || description;
+    lines.push(`- [ ] **${id}**: ${body}`);
+    added.push({ id, title, description, body });
+  }
+
+  const out = lines.join('\n');
+  return {
+    ok: added.length > 0,
+    added,
+    markdown: out.endsWith('\n') ? out : `${out}\n`,
+  };
+}
+
+function approveProposal(proposalsMd, backlogMd, proposalId) {
+  const targetId = String(proposalId ?? '').trim().toUpperCase();
+  const lines = String(proposalsMd ?? '').split(/\r?\n/);
+  let foundLineIdx = -1;
+  let foundText = '';
+  let alreadyStatus = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(PROPOSAL_LINE_RE);
+    if (match && match[2].toUpperCase() === targetId) {
+      foundLineIdx = i;
+      foundText = match[3].trim();
+      const marker = match[1].toLowerCase();
+      alreadyStatus = marker === ' ' ? 'pending' : marker === 'x' ? 'approved' : 'discarded';
+      break;
+    }
+  }
+
+  if (foundLineIdx === -1) {
+    return {
+      ok: false,
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      taskId: null,
+      reason: `Proposta ${targetId} não encontrada.`,
+    };
+  }
+  if (alreadyStatus === 'approved') {
+    return {
+      ok: false,
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      taskId: null,
+      reason: `Proposta ${targetId} já foi aprovada anteriormente.`,
+    };
+  }
+  if (alreadyStatus === 'discarded') {
+    return {
+      ok: false,
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      taskId: null,
+      reason: `Proposta ${targetId} já foi descartada.`,
+    };
+  }
+
+  const backlogResult = addBacklogTask(backlogMd, foundText, { position: 'bottom' });
+  if (!backlogResult.ok) {
+    return {
+      ok: false,
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      taskId: null,
+      reason: backlogResult.reason,
+    };
+  }
+
+  lines[foundLineIdx] = `- [x] **${targetId}**: ${foundText}`;
+  const updatedProposals = lines.join('\n');
+
+  return {
+    ok: true,
+    taskId: backlogResult.taskId,
+    proposalText: foundText,
+    proposalsMd: updatedProposals.endsWith('\n') ? updatedProposals : `${updatedProposals}\n`,
+    backlogMd: backlogResult.markdown,
+  };
+}
+
+function discardProposal(proposalsMd, proposalId) {
+  const targetId = String(proposalId ?? '').trim().toUpperCase();
+  const lines = String(proposalsMd ?? '').split(/\r?\n/);
+  let foundLineIdx = -1;
+  let foundText = '';
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(PROPOSAL_LINE_RE);
+    if (match && match[2].toUpperCase() === targetId) {
+      foundLineIdx = i;
+      foundText = match[3].trim();
+      break;
+    }
+  }
+
+  if (foundLineIdx === -1) {
+    return {
+      ok: false,
+      proposalsMd: String(proposalsMd ?? ''),
+      reason: `Proposta ${targetId} não encontrada.`,
+    };
+  }
+
+  lines[foundLineIdx] = `- [-] **${targetId}**: ${foundText}`;
+  const updated = lines.join('\n');
+  return {
+    ok: true,
+    proposalsMd: updated.endsWith('\n') ? updated : `${updated}\n`,
+  };
+}
+
+function appendCapability(capabilitiesMd, capabilityLine, dateIso) {
+  const entry = String(capabilityLine ?? '').trim();
+  const base = String(capabilitiesMd ?? '');
+  if (!entry) {
+    return base;
+  }
+
+  const stamp = String(dateIso ?? new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const bullet = `- ${stamp}: ${entry.replace(/^[-*]\s+/, '')}`;
+  const header = '## Evolução Recente';
+
+  if (!base.includes(header)) {
+    const trimmed = base.trimEnd();
+    return `${trimmed}\n\n${header}\n${bullet}\n`;
+  }
+
+  const trimmed = base.trimEnd();
+  return `${trimmed}\n${bullet}\n`;
+}
+
+module.exports = {
+  PROTECTED_BRANCHES,
+  chunkTelegramMessage,
+  parseEnvContent,
+  validateAutomationBranch,
+  detectAgyCapabilities,
+  parseQuotaOutput,
+  evaluateQuota,
+  isQuotaErrorText,
+  extractJsonObject,
+  parseReviewerOutput,
+  parseScoutOutput,
+  parseBacklogTasks,
+  getNextPendingTask,
+  getNextTaskId,
+  updateTaskStatus,
+  addBacklogTask,
+  parseProposals,
+  getNextProposalId,
+  appendProposals,
+  approveProposal,
+  discardProposal,
+  appendCapability,
+};
