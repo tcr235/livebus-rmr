@@ -133,7 +133,8 @@ describe('stopFeedback', () => {
       routeShortName: '2920',
     });
 
-    expect(mailto.startsWith(`mailto:${DEFAULT_FEEDBACK_EMAIL}?subject=`)).toBe(true);
+    expect(DEFAULT_FEEDBACK_EMAIL).toBe('thiagoconterocha@gmail.com');
+    expect(mailto.startsWith('mailto:thiagoconterocha@gmail.com?subject=')).toBe(true);
     expect(mailto).not.toContain('+');
 
     const [, query = ''] = mailto.split('?');
@@ -161,7 +162,7 @@ describe('stopFeedback', () => {
       dbVersion: '2.0.0',
     });
 
-    expect(url.startsWith(`mailto:${DEFAULT_FEEDBACK_EMAIL}?`)).toBe(true);
+    expect(url.startsWith('mailto:thiagoconterocha@gmail.com?')).toBe(true);
     expect(decodeURIComponent(url)).toContain('stop_id: STOP_DERBY');
     expect(decodeURIComponent(url)).toContain('Parada: Praça do Derby');
     expect(decodeURIComponent(url)).toContain('dbVersion: 2.0.0');
@@ -281,7 +282,7 @@ describe('StopBottomSheet — Reportar problema na parada/horário', () => {
     expect(openUrlSpy).toHaveBeenCalledTimes(1);
 
     const calledUrl = openUrlSpy.mock.calls[0]?.[0] as string;
-    expect(calledUrl.startsWith(`mailto:${DEFAULT_FEEDBACK_EMAIL}?`)).toBe(true);
+    expect(calledUrl.startsWith('mailto:thiagoconterocha@gmail.com?')).toBe(true);
     expect(calledUrl).not.toContain('+');
     expect(decodeURIComponent(calledUrl)).toContain('stop_id: TI_RIO_DOCE');
     expect(decodeURIComponent(calledUrl)).toContain('Parada: TI Rio Doce');

@@ -1,4 +1,4 @@
-export const DEFAULT_FEEDBACK_EMAIL = 'feedback@livebusrmr.app';
+export const DEFAULT_FEEDBACK_EMAIL = 'thiagoconterocha@gmail.com';
 
 export interface StopFeedbackContext {
   stopId: string;
