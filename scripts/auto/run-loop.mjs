@@ -49,6 +49,7 @@ const PROTECTED_CONTROL_FILES = [
 
 const IGNORED_GIT_EXCLUDES = [
   'AUTONOMOUS_LOG.md',
+  '.auto-build.log',
   '.auto-loop.lock',
   '.auto-build.lock',
   '.auto-md.lock',

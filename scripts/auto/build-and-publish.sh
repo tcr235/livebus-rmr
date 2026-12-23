@@ -9,7 +9,18 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-# Garante Node v22+, pnpm, gh e Android SDK no PATH
+# Garante Android SDK e JDK 17 exportados mesmo sob systemd (sem ~/.bashrc)
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+if [[ -z "${JAVA_HOME:-}" && -d "/usr/lib/jvm/java-17-openjdk-amd64" ]]; then
+  export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
+fi
+
+# Garante Node v22+, JAVA_HOME, pnpm, gh e Android SDK no PATH
+JAVA_PATH_PREFIX=""
+if [[ -n "${JAVA_HOME:-}" && -d "$JAVA_HOME/bin" ]]; then
+  JAVA_PATH_PREFIX="$JAVA_HOME/bin:"
+fi
 NVM_NODE22="$(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name 'v22*' 2>/dev/null | sort -V | tail -n 1 || true)"
 if [[ -n "$NVM_NODE22" && -x "$NVM_NODE22/bin/node" ]]; then
   export PATH="$NVM_NODE22/bin:$PATH"
@@ -18,7 +29,7 @@ GH_EXTRA_DIR=""
 if [[ -n "${AUTO_GH_BIN:-}" && -x "$AUTO_GH_BIN" ]]; then
   GH_EXTRA_DIR="$(dirname "$AUTO_GH_BIN"):"
 fi
-export PATH="${GH_EXTRA_DIR}$HOME/.local/share/pnpm:$HOME/.local/bin:${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools:/usr/local/bin:/usr/bin:/bin:$PATH"
+export PATH="${JAVA_PATH_PREFIX}${GH_EXTRA_DIR}$HOME/.local/share/pnpm:$HOME/.local/bin:$ANDROID_HOME/platform-tools:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 WORKDIR="${AUTO_WORKDIR:-$(pwd)}"
 cd "$WORKDIR"
@@ -26,6 +37,7 @@ cd "$WORKDIR"
 NODE_BIN="${AUTO_NODE_BIN:-$(command -v node)}"
 NOTIFY_SCRIPT="$WORKDIR/scripts/auto/notify.mjs"
 BUILD_LOCK="$WORKDIR/.auto-build.lock"
+BUILD_LOG="$WORKDIR/.auto-build.log"
 BUILD_MODE="${AUTO_BUILD_MODE:-eas}"
 EAS_PROFILE="${AUTO_EAS_PROFILE:-preview}"
 
@@ -37,7 +49,16 @@ notify() {
 on_error() {
   local exit_code=$?
   local line_no=$1
-  notify "[Busão RMR] Build/publicação FALHOU (modo=$BUILD_MODE, linha=$line_no, exit=$exit_code)."
+  local log_tail=""
+  if [[ -f "$BUILD_LOG" ]]; then
+    sleep 0.2
+    log_tail="$(tail -n 20 "$BUILD_LOG" | tail -c 1200 || true)"
+  fi
+  if [[ -n "$log_tail" ]]; then
+    notify "[Busão RMR] Build/publicação FALHOU (modo=$BUILD_MODE, linha=$line_no, exit=$exit_code).\n\nÚltimas linhas ($BUILD_LOG):\n$log_tail"
+  else
+    notify "[Busão RMR] Build/publicação FALHOU (modo=$BUILD_MODE, linha=$line_no, exit=$exit_code)."
+  fi
   exit "$exit_code"
 }
 trap 'on_error $LINENO' ERR
@@ -48,7 +69,16 @@ if ! flock -n 9; then
   exit 0
 fi
 
+: >"$BUILD_LOG"
+if [[ -t 1 ]]; then
+  exec > >(tee -a "$BUILD_LOG") 2>&1
+else
+  exec >>"$BUILD_LOG" 2>&1
+fi
+
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+echo "[build] $(date -Is) Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)"
+echo "[build] ANDROID_HOME=$ANDROID_HOME | JAVA_HOME=${JAVA_HOME:-unset} | NODE=$NODE_BIN"
 notify "[Busão RMR] Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)..."
 
 case "$BUILD_MODE" in
@@ -77,6 +107,10 @@ case "$BUILD_MODE" in
       exit 1
     fi
     npx expo prebuild --platform android --no-install
+    if [[ ! -f "$WORKDIR/android/local.properties" ]]; then
+      printf 'sdk.dir=%s\n' "$ANDROID_HOME" >"$WORKDIR/android/local.properties"
+      echo "[build] Criado android/local.properties com sdk.dir=$ANDROID_HOME"
+    fi
     (
       cd android
       ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
