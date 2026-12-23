@@ -122,6 +122,30 @@ compute_prebuild_fingerprint() {
   } | sha256sum | awk '{print $1}'
 }
 
+ensure_local_transit_db() {
+  local db_asset="$WORKDIR/assets/db/rmr-transit.db"
+  if [[ -L "$db_asset" ]]; then
+    local real_db
+    real_db="$(readlink -f "$db_asset")"
+    if [[ ! -f "$real_db" ]]; then
+      echo "[build] ERRO: symlink $db_asset aponta para arquivo inexistente ($real_db)." >&2
+      exit 1
+    fi
+    rm -f "$db_asset"
+    if ln "$real_db" "$db_asset" 2>/dev/null; then
+      echo "[build] Convertido symlink assets/db/rmr-transit.db para hardlink (evita AssetRegistry duplicado no Metro)."
+    else
+      cp "$real_db" "$db_asset"
+      echo "[build] Convertido symlink assets/db/rmr-transit.db para cópia local."
+    fi
+    rm -rf "$WORKDIR/android/app/build/generated/res/react/release" "$WORKDIR/android/app/build/generated/assets/react/release"
+  fi
+  if [[ ! -f "$db_asset" ]]; then
+    echo "[build] ERRO: banco GTFS ausente em $db_asset." >&2
+    exit 1
+  fi
+}
+
 exec 9>"$BUILD_LOCK"
 if ! flock -n 9; then
   echo "[build] Outro build já está em execução ($BUILD_LOCK)."
@@ -139,6 +163,9 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 echo "[build] $(date -Is) Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)"
 echo "[build] ANDROID_HOME=$ANDROID_HOME | JAVA_HOME=${JAVA_HOME:-unset} | NODE=$NODE_BIN ($("$NODE_BIN" -v)) | WORKERS=$GRADLE_MAX_WORKERS | MINIFY=$ANDROID_MINIFY"
 notify "[Busão RMR] Iniciando build Android (modo=$BUILD_MODE, perfil=$EAS_PROFILE, branch=$BRANCH)..."
+
+CURRENT_STEP="db-asset-check"
+ensure_local_transit_db
 
 case "$BUILD_MODE" in
   eas)
