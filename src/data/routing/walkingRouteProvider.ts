@@ -1,3 +1,8 @@
+import {
+  fetchJsonWithResilience,
+  LruTtlCache,
+  type ResilientRetryOptions,
+} from '@/data/http';
 import { haversineDistanceMeters } from '@/domain/geo/haversine';
 import { formatSecondsToHHMM } from '@/domain/gtfs/time';
 import type { ItineraryLeg, PlannedItinerary } from '@/domain/routing/types';
@@ -22,6 +27,8 @@ export interface OsrmFootWalkingOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   ttlMs?: number;
+  maxCacheEntries?: number;
+  retryOptions?: ResilientRetryOptions;
   baseUrl?: string;
   nowFn?: () => number;
 }
@@ -38,14 +45,10 @@ interface OsrmRouteResponse {
   }[];
 }
 
-interface CacheEntry {
-  expiresAt: number;
-  value: WalkingRouteResult;
-}
-
 const DEFAULT_FOOT_BASE_URL = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 const DEFAULT_TIMEOUT_MS = 3500;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_MAX_CACHE_ENTRIES = 128;
 
 function makePairCacheKey(
   from: { lat: number; lon: number },
@@ -77,17 +80,22 @@ function buildStraightFallback(
 export class OsrmFootWalkingRouteProvider implements WalkingRouteProvider {
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
-  private readonly ttlMs: number;
   private readonly baseUrl: string;
   private readonly nowFn: () => number;
-  private readonly cache = new Map<string, CacheEntry>();
+  private readonly retryOptions?: ResilientRetryOptions;
+  private readonly cache: LruTtlCache<string, WalkingRouteResult>;
 
   constructor(options: OsrmFootWalkingOptions = {}) {
     this.fetchFn = options.fetchFn ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
     this.baseUrl = (options.baseUrl ?? DEFAULT_FOOT_BASE_URL).replace(/\/+$/, '');
     this.nowFn = options.nowFn ?? Date.now;
+    this.retryOptions = options.retryOptions;
+    this.cache = new LruTtlCache<string, WalkingRouteResult>({
+      maxEntries: options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES,
+      ttlMs: options.ttlMs ?? DEFAULT_TTL_MS,
+      nowFn: this.nowFn,
+    });
   }
 
   async getWalkingRoute(
@@ -105,24 +113,20 @@ export class OsrmFootWalkingRouteProvider implements WalkingRouteProvider {
     }
 
     const cacheKey = makePairCacheKey(from, to);
-    const now = this.nowFn();
     const cached = this.cache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      return cached.value;
+    if (cached) {
+      return cached;
     }
-
-    const controller = new AbortController();
-    const onExternalAbort = () => controller.abort();
-    options.signal?.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
       const url = `${this.baseUrl}/${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`;
-      const response = await this.fetchFn(url, { signal: controller.signal });
-      if (!response.ok) {
-        return buildStraightFallback(from, to);
-      }
-      const data = (await response.json()) as OsrmRouteResponse;
+      const data = await fetchJsonWithResilience<OsrmRouteResponse>(url, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        signal: options.signal,
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
       const route = data.routes?.[0];
       const rawCoords = route?.geometry?.coordinates;
       if (!rawCoords || rawCoords.length < 2) {
@@ -153,13 +157,10 @@ export class OsrmFootWalkingRouteProvider implements WalkingRouteProvider {
         durationSeconds,
         isExactFootRoute: true,
       };
-      this.cache.set(cacheKey, { expiresAt: this.nowFn() + this.ttlMs, value: result });
+      this.cache.set(cacheKey, result);
       return result;
     } catch {
       return buildStraightFallback(from, to);
-    } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }

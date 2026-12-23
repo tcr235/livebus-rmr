@@ -1,4 +1,5 @@
 import { RMR_BBOX } from '@/data/db/schema';
+import { fetchJsonWithResilience, type ResilientRetryOptions } from '@/data/http';
 import type { BoundingBox } from '@/domain/models/transit';
 import type { ScooterVehicle } from '@/domain/models/micromobility';
 
@@ -14,6 +15,7 @@ export interface GbfsScooterProviderOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   ttlMs?: number;
+  retryOptions?: ResilientRetryOptions;
   nowFn?: () => number;
 }
 
@@ -45,34 +47,6 @@ function isInsideBbox(lat: number, lon: number, bbox: BoundingBox): boolean {
   );
 }
 
-async function fetchJsonWithAbort(
-  url: string,
-  fetchFn: typeof fetch,
-  timeoutMs: number,
-  externalSignal?: AbortSignal
-): Promise<unknown> {
-  if (externalSignal?.aborted) {
-    const err = new Error('Aborted');
-    err.name = 'AbortError';
-    throw err;
-  }
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  externalSignal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetchFn(url, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onAbort);
-  }
-}
-
 /**
  * Provider plugável compatível com padrão GBFS (`free_bike_status.json` / `gbfs.json`).
  * Sem URL pública configurada, permanece desabilitado sem inventar patinetes fictícios.
@@ -84,6 +58,7 @@ export class GbfsScooterProvider implements ScooterProvider {
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
   private readonly ttlMs: number;
+  private readonly retryOptions?: ResilientRetryOptions;
   private readonly nowFn: () => number;
 
   private memoryCache: { expiresAt: number; vehicles: ScooterVehicle[] } | null = null;
@@ -99,6 +74,7 @@ export class GbfsScooterProvider implements ScooterProvider {
     this.fetchFn = options.fetchFn ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+    this.retryOptions = options.retryOptions;
     this.nowFn = options.nowFn ?? Date.now;
   }
 
@@ -117,23 +93,30 @@ export class GbfsScooterProvider implements ScooterProvider {
     }
 
     try {
-      const payload = (await fetchJsonWithAbort(
-        this.gbfsUrl,
-        this.fetchFn,
-        this.timeoutMs,
-        options.signal
-      )) as GbfsDiscoveryResponse & { data?: { bikes?: GbfsFreeBikeRaw[] } };
+      const payload = await fetchJsonWithResilience<
+        GbfsDiscoveryResponse & { data?: { bikes?: GbfsFreeBikeRaw[] } }
+      >(this.gbfsUrl, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        signal: options.signal,
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
 
       let bikes = payload?.data?.bikes;
       if (!Array.isArray(bikes)) {
         const discoveryUrl = this.extractFreeBikeFeedUrl(payload);
         if (discoveryUrl) {
-          const feedJson = (await fetchJsonWithAbort(
+          const feedJson = await fetchJsonWithResilience<{ data?: { bikes?: GbfsFreeBikeRaw[] } }>(
             discoveryUrl,
-            this.fetchFn,
-            this.timeoutMs,
-            options.signal
-          )) as { data?: { bikes?: GbfsFreeBikeRaw[] } };
+            {
+              fetchFn: this.fetchFn,
+              timeoutMs: this.timeoutMs,
+              signal: options.signal,
+              nowFn: this.nowFn,
+              ...this.retryOptions,
+            }
+          );
           bikes = feedJson?.data?.bikes;
         }
       }

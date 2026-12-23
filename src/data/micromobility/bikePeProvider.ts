@@ -1,3 +1,4 @@
+import { fetchJsonWithResilience, type ResilientRetryOptions } from '@/data/http';
 import type { BikeStation, BikeStationsResult } from '@/domain/models/micromobility';
 
 export interface PreferenceStore {
@@ -17,6 +18,7 @@ export interface CityBikesBikePeOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   ttlMs?: number;
+  retryOptions?: ResilientRetryOptions;
   nowFn?: () => number;
   cityBikesUrl?: string;
   gbfsStationInfoUrl?: string;
@@ -67,35 +69,6 @@ const GBFS_STATUS_URL =
 const PREF_CACHE_KEY = 'bike_pe_stations_cache_v1';
 const DEFAULT_TIMEOUT_MS = 3500;
 const DEFAULT_TTL_MS = 60_000;
-
-async function fetchJsonWithAbort(
-  url: string,
-  fetchFn: typeof fetch,
-  timeoutMs: number,
-  externalSignal?: AbortSignal
-): Promise<unknown> {
-  if (externalSignal?.aborted) {
-    const err = new Error('Aborted');
-    err.name = 'AbortError';
-    throw err;
-  }
-
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  externalSignal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetchFn(url, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onAbort);
-  }
-}
 
 export function parseCityBikesStations(
   raw: CityBikesNetworkResponse,
@@ -180,6 +153,7 @@ export class CityBikesBikePeProvider implements BikePeProvider {
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
   private readonly ttlMs: number;
+  private readonly retryOptions?: ResilientRetryOptions;
   private readonly nowFn: () => number;
   private readonly cityBikesUrl: string;
   private readonly gbfsStationInfoUrl: string;
@@ -192,6 +166,7 @@ export class CityBikesBikePeProvider implements BikePeProvider {
     this.fetchFn = options.fetchFn ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+    this.retryOptions = options.retryOptions;
     this.nowFn = options.nowFn ?? Date.now;
     this.cityBikesUrl = options.cityBikesUrl ?? CITYBIKES_BIKE_PE_URL;
     this.gbfsStationInfoUrl = options.gbfsStationInfoUrl ?? GBFS_INFO_URL;
@@ -208,40 +183,61 @@ export class CityBikesBikePeProvider implements BikePeProvider {
 
     // 1. Primário: CityBikes v2 (sem API key)
     try {
-      const data = (await fetchJsonWithAbort(
-        this.cityBikesUrl,
-        this.fetchFn,
-        this.timeoutMs,
-        options.signal
-      )) as CityBikesNetworkResponse;
+      const data = await fetchJsonWithResilience<CityBikesNetworkResponse>(this.cityBikesUrl, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
+        signal: options.signal,
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
       const stations = parseCityBikesStations(data, now);
       if (stations.length > 0) {
         return this.commitOnlineResult(stations, now);
       }
     } catch {
-      // Tenta fallback GBFS público
+      // Tenta fallback GBFS público se não houve cancelamento explícito
+    }
+
+    if (options.signal?.aborted) {
+      return this.readPersistedFallback();
     }
 
     // 2. Fallback: feed GBFS oficial do Bike PE
+    const gbfsController = new AbortController();
+    const onExternalAbort = () => gbfsController.abort();
+    options.signal?.addEventListener('abort', onExternalAbort, { once: true });
     try {
-      const [infoJson, statusJson] = (await Promise.all([
-        fetchJsonWithAbort(this.gbfsStationInfoUrl, this.fetchFn, this.timeoutMs, options.signal),
-        fetchJsonWithAbort(
-          this.gbfsStationStatusUrl,
-          this.fetchFn,
-          this.timeoutMs,
-          options.signal
+      const [infoJson, statusJson] = await Promise.all([
+        fetchJsonWithResilience<{ data?: { stations?: GbfsStationInfoRaw[] } }>(
+          this.gbfsStationInfoUrl,
+          {
+            fetchFn: this.fetchFn,
+            timeoutMs: this.timeoutMs,
+            signal: gbfsController.signal,
+            nowFn: this.nowFn,
+            ...this.retryOptions,
+          }
         ),
-      ])) as [
-        { data?: { stations?: GbfsStationInfoRaw[] } },
-        { data?: { stations?: GbfsStationStatusRaw[] } },
-      ];
+        fetchJsonWithResilience<{ data?: { stations?: GbfsStationStatusRaw[] } }>(
+          this.gbfsStationStatusUrl,
+          {
+            fetchFn: this.fetchFn,
+            timeoutMs: this.timeoutMs,
+            signal: gbfsController.signal,
+            nowFn: this.nowFn,
+            ...this.retryOptions,
+          }
+        ),
+      ]);
       const stations = parseGbfsStations(infoJson, statusJson, now);
       if (stations.length > 0) {
         return this.commitOnlineResult(stations, now);
       }
     } catch {
+      gbfsController.abort();
       // Cai para cache persistido local
+    } finally {
+      options.signal?.removeEventListener('abort', onExternalAbort);
     }
 
     // 3. Fallback offline persistido em `rmr-user.db`

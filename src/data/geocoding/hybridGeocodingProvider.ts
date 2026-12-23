@@ -1,5 +1,11 @@
 import { RMR_BBOX } from '@/data/db/schema';
 import type { TransitRepository } from '@/data/db/transitRepository';
+import {
+  fetchJsonWithResilience,
+  isAbortError,
+  LruTtlCache,
+  type ResilientRetryOptions,
+} from '@/data/http';
 import { haversineDistanceMeters } from '@/domain/geo/haversine';
 import { cleanStopNameForDirection } from '@/domain/gtfs/directionLabel';
 import type { BoundingBox } from '@/domain/models/transit';
@@ -67,7 +73,14 @@ export interface HybridGeocodingOptions {
   bbox?: BoundingBox;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  cacheTtlMs?: number;
+  maxCacheEntries?: number;
+  nowFn?: () => number;
+  retryOptions?: ResilientRetryOptions;
 }
+
+const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_MAX_CACHE_ENTRIES = 100;
 
 const APPROXIMATE_NUMBER_HINT = 'Número aproximado na via · Ajuste o pino no mapa se precisar';
 const USER_AGENT_HEADER = {
@@ -99,10 +112,6 @@ function isInsideBbox(lat: number, lon: number, bbox: BoundingBox): boolean {
   );
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
-}
-
 function normalizeForComparison(text: string): string {
   return expandStreetAbbreviations(text)
     .toLowerCase()
@@ -131,38 +140,6 @@ function isDistinctPoiName(
     ? normalizeForComparison(`${rawRoad} ${houseNumber}`)
     : '';
   return normName !== normRoad && normName !== normRoadNum;
-}
-
-async function fetchJsonWithTimeout(
-  url: string,
-  fetchFn: typeof fetch,
-  timeoutMs: number,
-  options: { headers?: Record<string, string>; signal?: AbortSignal } = {}
-): Promise<unknown> {
-  if (options.signal?.aborted) {
-    const abortErr = new Error('Aborted');
-    abortErr.name = 'AbortError';
-    throw abortErr;
-  }
-
-  const controller = new AbortController();
-  const onExternalAbort = () => controller.abort();
-  options.signal?.addEventListener('abort', onExternalAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetchFn(url, {
-      headers: options.headers,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', onExternalAbort);
-  }
 }
 
 function formatSubtitle(parts: (string | undefined)[]): string {
@@ -288,6 +265,10 @@ export class HybridGeocodingProvider implements GeocodingProvider {
   private readonly bbox: BoundingBox;
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly nowFn: () => number;
+  private readonly retryOptions?: ResilientRetryOptions;
+  private readonly remoteSearchCache: LruTtlCache<string, GeocodingPlace[]>;
+  private readonly reverseCache: LruTtlCache<string, GeocodingPlace>;
 
   constructor(
     private readonly transitRepo: TransitRepository,
@@ -296,6 +277,20 @@ export class HybridGeocodingProvider implements GeocodingProvider {
     this.bbox = options.bbox ?? RMR_BBOX;
     this.fetchFn = options.fetchFn ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 4500;
+    this.nowFn = options.nowFn ?? Date.now;
+    this.retryOptions = options.retryOptions;
+    const maxEntries = options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+    const ttlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+    this.remoteSearchCache = new LruTtlCache<string, GeocodingPlace[]>({
+      maxEntries,
+      ttlMs,
+      nowFn: this.nowFn,
+    });
+    this.reverseCache = new LruTtlCache<string, GeocodingPlace>({
+      maxEntries,
+      ttlMs,
+      nowFn: this.nowFn,
+    });
   }
 
   async search(
@@ -455,13 +450,22 @@ export class HybridGeocodingProvider implements GeocodingProvider {
     options: GeocodingRequestOptions = {}
   ): Promise<GeocodingPlace> {
     const externalSignal = options.signal;
+    const cacheKey = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+    const cached = this.reverseCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
 
     // 1. Tenta Photon Reverse
     try {
       const photonUrl = `https://photon.komoot.io/reverse?lon=${lon}&lat=${lat}&limit=1`;
-      const data = (await fetchJsonWithTimeout(photonUrl, this.fetchFn, this.timeoutMs, {
+      const data = await fetchJsonWithResilience<{ features?: PhotonFeature[] }>(photonUrl, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
         signal: externalSignal,
-      })) as { features?: PhotonFeature[] };
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
 
       const p = data.features?.[0]?.properties;
       if (p) {
@@ -473,7 +477,7 @@ export class HybridGeocodingProvider implements GeocodingProvider {
         const poi = isDistinctPoiName(p.name, p.street, p.housenumber);
         const label = poi && p.name ? p.name : streetLine || p.name;
         if (label) {
-          return {
+          const place: GeocodingPlace = {
             id: `reverse-photon-${lat.toFixed(5)},${lon.toFixed(5)}`,
             label,
             subtitle: formatSubtitle([
@@ -488,6 +492,8 @@ export class HybridGeocodingProvider implements GeocodingProvider {
             isApproximateNumber: false,
             isPoi: poi,
           };
+          this.reverseCache.set(cacheKey, place);
+          return place;
         }
       }
     } catch (err) {
@@ -499,10 +505,14 @@ export class HybridGeocodingProvider implements GeocodingProvider {
     // 2. Fallback Nominatim Reverse
     try {
       const nominatimUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&addressdetails=1&namedetails=1&zoom=18`;
-      const data = (await fetchJsonWithTimeout(nominatimUrl, this.fetchFn, this.timeoutMs, {
+      const data = await fetchJsonWithResilience<NominatimReverseResponse>(nominatimUrl, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
         headers: USER_AGENT_HEADER,
         signal: externalSignal,
-      })) as NominatimReverseResponse;
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
 
       const addr = data.address;
       const roadLine = addr?.road
@@ -516,7 +526,7 @@ export class HybridGeocodingProvider implements GeocodingProvider {
         (poi && poiName) || roadLine || data.display_name?.split(',')[0]?.trim();
 
       if (label) {
-        return {
+        const place: GeocodingPlace = {
           id: `reverse-nominatim-${lat.toFixed(5)},${lon.toFixed(5)}`,
           label,
           subtitle: formatSubtitle([
@@ -531,6 +541,8 @@ export class HybridGeocodingProvider implements GeocodingProvider {
           isApproximateNumber: false,
           isPoi: poi,
         };
+        this.reverseCache.set(cacheKey, place);
+        return place;
       }
     } catch (err) {
       if (isAbortError(err) && externalSignal?.aborted) {
@@ -634,16 +646,26 @@ export class HybridGeocodingProvider implements GeocodingProvider {
     limit: number,
     signal?: AbortSignal
   ): Promise<GeocodingPlace[]> {
+    const cacheKey = `photon:${normalizeForComparison(query)}:${limit}`;
+    const cached = this.remoteSearchCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const { minLon, minLat, maxLon, maxLat } = this.bbox;
     const encoded = encodeURIComponent(query);
 
     try {
       const photonUrl = `https://photon.komoot.io/api/?q=${encoded}&lat=${RMR_CENTER_BIAS.lat}&lon=${RMR_CENTER_BIAS.lon}&bbox=${minLon},${minLat},${maxLon},${maxLat}&limit=${limit}`;
-      const data = (await fetchJsonWithTimeout(photonUrl, this.fetchFn, this.timeoutMs, {
+      const data = await fetchJsonWithResilience<{ features?: PhotonFeature[] }>(photonUrl, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
         signal,
-      })) as { features?: PhotonFeature[] };
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
 
-      return (data.features ?? [])
+      const results = (data.features ?? [])
         .map((f, idx): GeocodingPlace | null => {
           const coords = f.geometry?.coordinates;
           if (!coords || coords.length < 2) return null;
@@ -665,6 +687,8 @@ export class HybridGeocodingProvider implements GeocodingProvider {
           });
         })
         .filter((item): item is GeocodingPlace => item !== null);
+      this.remoteSearchCache.set(cacheKey, results);
+      return results;
     } catch {
       return [];
     }
@@ -675,17 +699,27 @@ export class HybridGeocodingProvider implements GeocodingProvider {
     limit: number,
     signal?: AbortSignal
   ): Promise<GeocodingPlace[]> {
+    const cacheKey = `nominatim:${normalizeForComparison(query)}:${limit}`;
+    const cached = this.remoteSearchCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const { minLon, minLat, maxLon, maxLat } = this.bbox;
     const encoded = encodeURIComponent(query);
 
     try {
       const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encoded}&countrycodes=br&viewbox=${minLon},${maxLat},${maxLon},${minLat}&bounded=1&limit=${limit}&addressdetails=1&namedetails=1`;
-      const items = (await fetchJsonWithTimeout(nominatimUrl, this.fetchFn, this.timeoutMs, {
+      const items = await fetchJsonWithResilience<NominatimItem[]>(nominatimUrl, {
+        fetchFn: this.fetchFn,
+        timeoutMs: this.timeoutMs,
         headers: USER_AGENT_HEADER,
         signal,
-      })) as NominatimItem[];
+        nowFn: this.nowFn,
+        ...this.retryOptions,
+      });
 
-      return items
+      const results = items
         .map((item, idx): GeocodingPlace | null => {
           const lat = Number(item.lat);
           const lon = Number(item.lon);
@@ -712,6 +746,8 @@ export class HybridGeocodingProvider implements GeocodingProvider {
           });
         })
         .filter((item): item is GeocodingPlace => item !== null);
+      this.remoteSearchCache.set(cacheKey, results);
+      return results;
     } catch {
       return [];
     }
