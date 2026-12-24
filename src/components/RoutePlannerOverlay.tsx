@@ -13,7 +13,7 @@ import {
 } from '@/data/routing/walkingRouteProvider';
 import { computeItineraryBounds } from '@/domain/geo/routeGeoJson';
 import type { BikeStation } from '@/domain/models/micromobility';
-import type { PlannedItinerary, RouteEndpoint, RoutingDataSource } from '@/domain/routing/types';
+import type { BusLeg, PlannedItinerary, RouteEndpoint, RoutingDataSource } from '@/domain/routing/types';
 import { type RoutePickerField, useRoutePlannerStore } from '@/store/routePlannerStore';
 
 import { MapPinPickerOverlay } from './MapPinPickerOverlay';
@@ -36,6 +36,7 @@ interface RoutePlannerOverlayProps {
   onFocusCamera: (lon: number, lat: number, zoom?: number) => void;
   onRequestCurrentLocation?: () => Promise<RouteEndpoint>;
   onTrackItineraryBus?: (itinerary: PlannedItinerary) => void;
+  onOpenLegAlightAlert?: (leg: BusLeg, itinerary: PlannedItinerary) => void;
 }
 
 function triggerHaptic(): void {
@@ -58,6 +59,7 @@ function RoutePlannerOverlayContent({
   onFocusCamera,
   onRequestCurrentLocation,
   onTrackItineraryBus,
+  onOpenLegAlightAlert,
 }: RoutePlannerOverlayProps) {
   const {
     origin,
@@ -465,6 +467,7 @@ function RoutePlannerOverlayContent({
         error={error}
         onSelectItinerary={handleSelectItinerary}
         onTrackItineraryBus={onTrackItineraryBus}
+        onOpenLegAlightAlert={onOpenLegAlightAlert}
         onBackToList={() => {
           triggerHaptic();
           selectItinerary(null);

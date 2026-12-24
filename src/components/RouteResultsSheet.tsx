@@ -4,6 +4,7 @@ import BottomSheet, { BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import {
   ArrowLeft,
   ArrowRightLeft,
+  Bell,
   Bike,
   Bus,
   Footprints,
@@ -37,6 +38,7 @@ interface RouteResultsSheetProps {
   error: string | null;
   onSelectItinerary: (itinerary: PlannedItinerary) => void;
   onTrackItineraryBus?: (itinerary: PlannedItinerary) => void;
+  onOpenLegAlightAlert?: (leg: BusLeg, itinerary: PlannedItinerary) => void;
   onBackToList: () => void;
   onIncreaseWalkLimit: () => void;
   onCloseRoute: () => void;
@@ -65,6 +67,7 @@ export function RouteResultsSheet({
   error,
   onSelectItinerary,
   onTrackItineraryBus,
+  onOpenLegAlightAlert,
   onBackToList,
   onIncreaseWalkLimit,
   onCloseRoute,
@@ -390,6 +393,24 @@ export function RouteResultsSheet({
           color: theme.surface.textSecondary,
           ...typography.tabularNums,
         },
+        legAlightBtn: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          alignSelf: 'flex-start',
+          minHeight: touchTargetMin - 10,
+          marginTop: spacing.xs,
+          paddingHorizontal: spacing.md,
+          borderRadius: radii.pill,
+          borderWidth: 1,
+          borderColor: theme.accent.primary,
+          backgroundColor: theme.accent.primarySoft,
+          gap: spacing.xs,
+        },
+        legAlightBtnText: {
+          fontSize: typography.sizes.caption,
+          fontWeight: '700',
+          color: theme.accent.primary,
+        },
       }),
     [theme]
   );
@@ -591,52 +612,73 @@ export function RouteResultsSheet({
               </Pressable>
             ) : null}
 
-            {selectedItinerary.legs.map((leg, idx) =>
-              leg.kind === 'walk' ? (
-                <View key={`leg-${idx}`} style={styles.stepCard}>
-                  <Footprints size={18} color={theme.walkLine} />
-                  <View style={styles.stepBody}>
-                    <Text style={styles.stepTitle}>
-                      {leg.isInsideTi
-                        ? `Integração dentro do terminal até ${leg.toLabel}`
-                        : `Caminhar ${formatWalkDistance(leg.distanceMeters)} até ${leg.toLabel}`}
-                    </Text>
-                    <Text style={styles.stepSub}>
-                      ~{formatDurationMinutes(leg.durationSeconds)} de deslocamento
-                    </Text>
+            {(() => {
+              let busLegCounter = -1;
+              return selectedItinerary.legs.map((leg, idx) => {
+                if (leg.kind === 'walk') {
+                  return (
+                    <View key={`leg-${idx}`} style={styles.stepCard}>
+                      <Footprints size={18} color={theme.walkLine} />
+                      <View style={styles.stepBody}>
+                        <Text style={styles.stepTitle}>
+                          {leg.isInsideTi
+                            ? `Integração dentro do terminal até ${leg.toLabel}`
+                            : `Caminhar ${formatWalkDistance(leg.distanceMeters)} até ${leg.toLabel}`}
+                        </Text>
+                        <Text style={styles.stepSub}>
+                          ~{formatDurationMinutes(leg.durationSeconds)} de deslocamento
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                }
+                if (leg.kind === 'bike') {
+                  return (
+                    <View key={`leg-${idx}`} style={styles.stepCard}>
+                      <Bike size={18} color={theme.micromobility.bike} />
+                      <View style={styles.stepBody}>
+                        <Text style={styles.stepTitle}>
+                          Pedalar Bike PE ({leg.fromStation.name} → {leg.toStation.name})
+                        </Text>
+                        <Text style={styles.stepSub}>
+                          {formatWalkDistance(leg.distanceMeters)} · ~
+                          {formatDurationMinutes(leg.durationSeconds)} (com retirada e devolução)
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                }
+                busLegCounter += 1;
+                const currentBusLegIdx = busLegCounter;
+                return (
+                  <View key={`leg-${idx}`} style={styles.stepCard}>
+                    <Bus size={18} color={theme.accent.primary} />
+                    <View style={styles.stepBody}>
+                      <Text style={styles.stepTitle}>
+                        Linha {leg.routeShortName} ({leg.directionTag}) · {leg.tripHeadsign}
+                      </Text>
+                      <Text style={styles.stepSub}>
+                        Embarcar em {leg.boardStop.stopName} às {leg.boardTime}
+                      </Text>
+                      <Text style={styles.stepSub}>
+                        Descer em {leg.alightStop.stopName} às {leg.alightTime} ({leg.stopCount}{' '}
+                        {leg.stopCount === 1 ? 'parada' : 'paradas'})
+                      </Text>
+                      {onOpenLegAlightAlert ? (
+                        <Pressable
+                          testID={`itinerary-bus-leg-alight-button-${currentBusLegIdx}`}
+                          style={styles.legAlightBtn}
+                          onPress={() => onOpenLegAlightAlert(leg, selectedItinerary)}
+                        >
+                          <Bell size={13} color={theme.accent.primary} />
+                          <Text style={styles.legAlightBtnText}>Me avise para descer</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
-                </View>
-              ) : leg.kind === 'bike' ? (
-                <View key={`leg-${idx}`} style={styles.stepCard}>
-                  <Bike size={18} color={theme.micromobility.bike} />
-                  <View style={styles.stepBody}>
-                    <Text style={styles.stepTitle}>
-                      Pedalar Bike PE ({leg.fromStation.name} → {leg.toStation.name})
-                    </Text>
-                    <Text style={styles.stepSub}>
-                      {formatWalkDistance(leg.distanceMeters)} · ~
-                      {formatDurationMinutes(leg.durationSeconds)} (com retirada e devolução)
-                    </Text>
-                  </View>
-                </View>
-              ) : (
-                <View key={`leg-${idx}`} style={styles.stepCard}>
-                  <Bus size={18} color={theme.accent.primary} />
-                  <View style={styles.stepBody}>
-                    <Text style={styles.stepTitle}>
-                      Linha {leg.routeShortName} ({leg.directionTag}) · {leg.tripHeadsign}
-                    </Text>
-                    <Text style={styles.stepSub}>
-                      Embarcar em {leg.boardStop.stopName} às {leg.boardTime}
-                    </Text>
-                    <Text style={styles.stepSub}>
-                      Descer em {leg.alightStop.stopName} às {leg.alightTime} ({leg.stopCount}{' '}
-                      {leg.stopCount === 1 ? 'parada' : 'paradas'})
-                    </Text>
-                  </View>
-                </View>
-              )
-            )}
+                );
+              });
+            })()}
           </View>
         ) : itineraries.length === 0 ? (
           <View style={styles.emptyBox} testID="planner-empty-state">

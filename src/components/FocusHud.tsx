@@ -1,11 +1,14 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Bus, MapPin, PictureInPicture2, Radio, X } from 'lucide-react-native';
+import { Bell, Bus, MapPin, PictureInPicture2, Radio, X } from 'lucide-react-native';
 
+import type { AlightMonitorProgress } from '@/domain/alightAlert/types';
 import { computeApproachProgress } from '@/domain/tracking/computeApproachProgress';
 import type { FocusSelection, TrackedBus } from '@/domain/models/transit';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
+
+import { AlightAlertStatusCard } from './AlightAlertStatusCard';
 
 interface FocusHudProps {
   selection: FocusSelection | null;
@@ -14,6 +17,12 @@ interface FocusHudProps {
   initialDistanceMeters?: number | null;
   keepWidgetOnExit?: boolean;
   bottomInset: number;
+  alightAlertActive?: boolean;
+  alightAlertProgress?: AlightMonitorProgress | null;
+  alightAlertGpsError?: string | null;
+  onOpenAlightAlert?: () => void;
+  onChangeAlightStop?: () => void;
+  onCancelAlightAlert?: () => void;
   onToggleKeepWidgetOnExit?: () => void;
   onExit: () => void;
 }
@@ -44,6 +53,12 @@ export function FocusHud({
   initialDistanceMeters = null,
   keepWidgetOnExit = true,
   bottomInset,
+  alightAlertActive = false,
+  alightAlertProgress = null,
+  alightAlertGpsError = null,
+  onOpenAlightAlert,
+  onChangeAlightStop,
+  onCancelAlightAlert,
   onToggleKeepWidgetOnExit,
   onExit,
 }: FocusHudProps) {
@@ -233,6 +248,23 @@ export function FocusHud({
           fontWeight: '700',
           color: keepWidgetOnExit ? theme.accent.primary : theme.surface.textSecondary,
         },
+        alightBtn: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: touchTargetMin - 6,
+          paddingHorizontal: spacing.md,
+          borderRadius: radii.pill,
+          borderWidth: 1,
+          borderColor: theme.accent.primary,
+          backgroundColor: theme.accent.primarySoft,
+          gap: spacing.xs,
+        },
+        alightBtnText: {
+          fontSize: typography.sizes.body,
+          fontWeight: '700',
+          color: theme.accent.primary,
+        },
       }),
     [bottomInset, keepWidgetOnExit, progress?.isArriving, progressRatio, theme, trafficBg, trafficColor]
   );
@@ -319,6 +351,28 @@ export function FocusHud({
           </Pressable>
         ) : null}
       </View>
+
+      {alightAlertActive && alightAlertProgress && onCancelAlightAlert ? (
+        <AlightAlertStatusCard
+          variant="embedded"
+          routeShortName={selection.routeShortName}
+          progress={alightAlertProgress}
+          gpsError={alightAlertGpsError}
+          onChangeStop={onChangeAlightStop}
+          onCancel={onCancelAlightAlert}
+        />
+      ) : onOpenAlightAlert ? (
+        <Pressable
+          testID="focus-alight-alert-button"
+          style={styles.alightBtn}
+          onPress={onOpenAlightAlert}
+          accessibilityRole="button"
+          accessibilityLabel="Ativar alerta de desembarque"
+        >
+          <Bell size={15} color={theme.accent.primary} />
+          <Text style={styles.alightBtnText}>Me avise para descer</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

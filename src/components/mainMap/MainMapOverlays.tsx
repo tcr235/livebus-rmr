@@ -13,6 +13,8 @@ import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/t
 import { useTheme } from '@/theme/useTheme';
 
 import { AboutLegalModal } from '../AboutLegalModal';
+import { AlightAlertStatusCard } from '../AlightAlertStatusCard';
+import { AlightStopPickerModal } from '../AlightStopPickerModal';
 import { BikeStationSheet } from '../BikeStationSheet';
 import { FavoritesPanel } from '../FavoritesPanel';
 import { FocusHud } from '../FocusHud';
@@ -22,6 +24,7 @@ import { OnboardingModal } from '../OnboardingModal';
 import { QuickActions } from '../QuickActions';
 import { StopBottomSheet } from '../StopBottomSheet';
 import { triggerLightHaptic } from './haptics';
+import type { useAlightAlert } from './useAlightAlert';
 import type { useLiveFocusTracking } from './useLiveFocusTracking';
 import type { useMainMapActions } from './useMainMapActions';
 import type { useNearbyDeparturesState } from './useNearbyDeparturesState';
@@ -36,6 +39,7 @@ export interface MainMapOverlaysProps {
   favoriteStopsList: Stop[];
   sheet: ReturnType<typeof useStopSheetState>;
   focus: ReturnType<typeof useLiveFocusTracking>;
+  alightAlert: ReturnType<typeof useAlightAlert>;
   nearby: ReturnType<typeof useNearbyDeparturesState>;
   actions: ReturnType<typeof useMainMapActions>;
   onCenterGps: () => void;
@@ -50,6 +54,7 @@ export function MainMapOverlays({
   favoriteStopsList,
   sheet,
   focus,
+  alightAlert,
   nearby,
   actions,
   onCenterGps,
@@ -178,6 +183,31 @@ export function MainMapOverlays({
 
       <AboutLegalModal visible={isAboutOpen} onClose={() => setAboutOpen(false)} />
 
+      <AlightStopPickerModal
+        visible={alightAlert.isPickerOpen}
+        isLoading={alightAlert.isLoadingSequence}
+        error={alightAlert.sequenceError}
+        tripSequence={alightAlert.tripSequence}
+        selectedTargetStop={alightAlert.selectedTargetStop}
+        isAlertActive={alightAlert.isActive}
+        onSelectStop={alightAlert.selectTargetStop}
+        onConfirm={() => alightAlert.handleConfirmTarget()}
+        onCancelActive={alightAlert.handleCancelAlert}
+        onClose={alightAlert.closePicker}
+      />
+
+      {!focus.activeSelection && alightAlert.isActive && alightAlert.progress && alightAlert.tripSequence ? (
+        <AlightAlertStatusCard
+          variant="floating"
+          routeShortName={alightAlert.tripSequence.routeShortName}
+          progress={alightAlert.progress}
+          gpsError={alightAlert.gpsError}
+          topInset={topInset}
+          onChangeStop={alightAlert.handleOpenChangeStop}
+          onCancel={alightAlert.handleCancelAlert}
+        />
+      ) : null}
+
       <OnboardingModal
         visible={isDbReady && isOnboardingVisible}
         currentStep={onboardingStep}
@@ -253,6 +283,19 @@ export function MainMapOverlays({
         initialDistanceMeters={focus.initialDistanceMeters}
         keepWidgetOnExit={focus.keepWidgetOnExit}
         bottomInset={bottomInset}
+        alightAlertActive={alightAlert.isActive}
+        alightAlertProgress={alightAlert.progress}
+        alightAlertGpsError={alightAlert.gpsError}
+        onOpenAlightAlert={() => {
+          if (focus.activeSelection) {
+            alightAlert.handleOpenForFocus(
+              focus.activeSelection,
+              focus.trackedBuses[0] ?? null
+            );
+          }
+        }}
+        onChangeAlightStop={alightAlert.handleOpenChangeStop}
+        onCancelAlightAlert={alightAlert.handleCancelAlert}
         onToggleKeepWidgetOnExit={focus.handleToggleKeepWidgetOnExit}
         onExit={focus.handleExitFocus}
       />

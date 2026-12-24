@@ -1,0 +1,60 @@
+appId: com.livebusrmr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- tapOn:
+    id: "onboarding-skip-button"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 45000
+- tapOn:
+    id: "search-input"
+- inputText: "TI Rio Doce"
+- extendedWaitUntil:
+    visible:
+      id: "search-result-0"
+    timeout: 8000
+- tapOn:
+    id: "search-result-0"
+- extendedWaitUntil:
+    visible:
+      id: "track-bus-button-.*"
+      index: 0
+    timeout: 15000
+- tapOn:
+    id: "track-bus-button-.*"
+    index: 0
+- tapOn:
+    text: "Allow|Permitir|Consenti|Non consentire|Don't allow"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "focus-alight-alert-button"
+    timeout: 15000
+- tapOn:
+    id: "focus-alight-alert-button"
+- extendedWaitUntil:
+    visible:
+      id: "alight-stop-option-0"
+    timeout: 10000
+- tapOn:
+    id: "alight-stop-option-0"
+- tapOn:
+    id: "alight-picker-confirm-button"
+- extendedWaitUntil:
+    visible:
+      id: "alight-alert-active-card"
+    timeout: 10000
+- assertVisible:
+    id: "alight-alert-target-stop"
+- tapOn:
+    id: "alight-alert-cancel-button"
+- extendedWaitUntil:
+    notVisible:
+      id: "alight-alert-active-card"
+    timeout: 5000

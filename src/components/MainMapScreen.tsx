@@ -14,6 +14,7 @@ import { useTheme } from '@/theme/useTheme';
 import { LiveTrackingPipView } from './LiveTrackingPipView';
 import { triggerLightHaptic } from './mainMap/haptics';
 import { MainMapOverlays } from './mainMap/MainMapOverlays';
+import { useAlightAlert } from './mainMap/useAlightAlert';
 import { useAndroidBackNavigation } from './mainMap/useAndroidBackNavigation';
 import { useLiveFocusTracking } from './mainMap/useLiveFocusTracking';
 import { useMainMapActions } from './mainMap/useMainMapActions';
@@ -85,6 +86,13 @@ export function MainMapScreen(props: MainMapScreenProps) {
     nowProvider,
   });
 
+  const alightAlert = useAlightAlert({
+    transitRepo,
+    liveTrackingBridge: providers.liveTrackingBridge,
+    locationWatchProvider: providers.locationWatchProvider,
+    isFocusModeActive: focus.activeSelection !== null,
+  });
+
   const actions = useMainMapActions({
     transitRepo,
     favoritesRepo,
@@ -104,6 +112,8 @@ export function MainMapScreen(props: MainMapScreenProps) {
     favoritesRepo,
     isAboutOpen,
     setAboutOpen,
+    isAlightPickerOpen: alightAlert.isPickerOpen,
+    closeAlightPicker: alightAlert.closePicker,
     isSearchOpen: mapState.isSearchOpen,
     searchQuery: mapState.searchQuery,
     handleCloseSearch: actions.handleCloseSearch,
@@ -178,6 +188,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
         activeSelection={focus.activeSelection}
         activeShape={focus.activeShape}
         trackedBuses={focus.trackedBuses}
+        alightTargetStop={alightAlert.isActive ? alightAlert.progress?.targetStop ?? null : null}
         routePreview={mapState.routePreview}
         selectedItinerary={planner.selectedItinerary}
         bikeStations={microState.bikeStations}
@@ -231,6 +242,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
         onFocusCamera={mapState.focusCamera}
         onRequestCurrentLocation={bootstrap.handleRequestCurrentLocationEndpoint}
         onTrackItineraryBus={(it) => void focus.handleTrackItineraryBus(it)}
+        onOpenLegAlightAlert={(leg) => alightAlert.handleOpenForBusLeg(leg)}
       />
       {!focus.activeSelection && !planner.isOpen ? (
         <RouteDirectionBanner preview={mapState.routePreview} topInset={insets.top} onClose={() => { triggerLightHaptic(); mapState.clearRoutePreview(); }} />
@@ -244,6 +256,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
         favoriteStopsList={bootstrap.favoriteStopsList}
         sheet={sheet}
         focus={focus}
+        alightAlert={alightAlert}
         nearby={nearby}
         actions={actions}
         onCenterGps={() => void bootstrap.handleCenterGps()}
