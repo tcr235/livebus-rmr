@@ -43,3 +43,4 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 - 2026-12-23: Planejador RAPTOR com proteção para origem = destino, virada de meia-noite e madrugada mescladas, tarifa TI + VEM em 3 pernas e benchmark < 500ms no banco real
 - 2026-12-23: Resiliência de rede em `src/data/`: timeout explícito, cancelamento por `AbortSignal`, backoff exponencial leve com `Retry-After` e cache LRU+TTL por provider.
 - 2026-12-23: Botão discreto no StopBottomSheet para reportar problema na parada/horário via EXPO_PUBLIC_FEEDBACK_URL ou mailto pré-preenchido com stop_id, nome da parada e dbVersion.
+- 2026-12-24: Painel 'Perto de mim' com partidas offline das paradas num raio configurável, agrupadas por linha e sentido, favoritas no topo, indicador 'Saia em X min / Dá tempo' e acesso direto ao Modo Foco.

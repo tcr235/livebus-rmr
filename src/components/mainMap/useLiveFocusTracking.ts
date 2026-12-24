@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { LiveTrackingBridge } from '@/data/tracking/liveTrackingBridge';
 import type { Arrival, Stop } from '@/domain/models/transit';
+import type { NearbyDepartureGroup } from '@/domain/nearby/nearbyDepartures';
 import type { BusLeg, PlannedItinerary } from '@/domain/routing/types';
 import { computeApproachProgress } from '@/domain/tracking/computeApproachProgress';
 import type { BusTrackingProvider } from '@/domain/tracking/types';
@@ -17,6 +18,7 @@ interface UseLiveFocusTrackingParams {
   selectedStop: Stop | null;
   selectStop: (stop: Stop, routeId?: string | null, directionId?: number | null) => void;
   closePlanner: () => void;
+  closeNearby?: () => void;
   nowProvider: () => Date;
 }
 
@@ -27,6 +29,7 @@ export function useLiveFocusTracking({
   selectedStop,
   selectStop,
   closePlanner,
+  closeNearby,
   nowProvider,
 }: UseLiveFocusTrackingParams) {
   const requestedNotifPermRef = useRef(false);
@@ -188,6 +191,30 @@ export function useLiveFocusTracking({
     [closePlanner, nowProvider, selectStop, startTracking, trackingProvider, transitRepo]
   );
 
+  const handleTrackNearbyDeparture = useCallback(
+    async (group: NearbyDepartureGroup) => {
+      triggerLightHaptic();
+      closeNearby?.();
+      selectStop(group.primary.stop, group.routeId, group.directionId);
+      await startTracking(
+        {
+          stop: group.primary.stop,
+          routeId: group.routeId,
+          routeShortName: group.routeShortName,
+          routeLongName: group.routeLongName,
+          tripHeadsign: group.tripHeadsign,
+          shapeId: group.primary.arrival.shapeId,
+          directionId: group.directionId,
+          preferredTripId: group.primary.arrival.tripId,
+        },
+        trackingProvider,
+        transitRepo,
+        nowProvider()
+      );
+    },
+    [closeNearby, nowProvider, selectStop, startTracking, trackingProvider, transitRepo]
+  );
+
   const handleToggleKeepWidgetOnExit = useCallback(() => {
     triggerLightHaptic();
     toggleKeepWidgetOnExit();
@@ -205,6 +232,7 @@ export function useLiveFocusTracking({
     handleTrackBus,
     handleExitFocus,
     handleTrackItineraryBus,
+    handleTrackNearbyDeparture,
     handleToggleKeepWidgetOnExit,
   };
 }

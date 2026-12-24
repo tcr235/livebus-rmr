@@ -16,6 +16,14 @@ import type {
   Trip,
 } from '@/domain/models/transit';
 
+import type { NearbyStopWithWalk } from '@/domain/nearby/nearbyDepartures';
+import { DEFAULT_NEARBY_RADIUS_METERS } from '@/domain/nearby/nearbyDepartures';
+
+import {
+  type NearbyDeparturesQueryResult,
+  queryNearbyDepartures,
+  queryStopsWithinRadius,
+} from './nearbyDeparturesQuery';
 import type { SqliteExecutor } from './sqliteExecutor';
 
 interface StopRow {
@@ -219,6 +227,41 @@ export class TransitRepository {
       [stopId]
     );
     return row ? mapStopRow(row) : null;
+  }
+
+  async getStopsWithinRadius(
+    lat: number,
+    lon: number,
+    radiusMeters: number = DEFAULT_NEARBY_RADIUS_METERS,
+    options?: { limit?: number }
+  ): Promise<NearbyStopWithWalk[]> {
+    return queryStopsWithinRadius(this.db, lat, lon, radiusMeters, options);
+  }
+
+  async getNearbyDepartures(
+    lat: number,
+    lon: number,
+    now: Date,
+    options?: {
+      radiusMeters?: number;
+      windowMinutes?: number;
+      maxStops?: number;
+      limit?: number;
+    }
+  ): Promise<NearbyDeparturesQueryResult> {
+    const { calendars, calendarDates } = await this.loadCalendarData();
+    return queryNearbyDepartures({
+      db: this.db,
+      calendars,
+      calendarDates,
+      lat,
+      lon,
+      now,
+      radiusMeters: options?.radiusMeters,
+      windowMinutes: options?.windowMinutes,
+      maxStops: options?.maxStops,
+      limit: options?.limit,
+    });
   }
 
   async searchStopsAndRoutes(query: string, limit = 16): Promise<SearchResult[]> {

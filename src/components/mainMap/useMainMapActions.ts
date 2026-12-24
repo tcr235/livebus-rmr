@@ -12,6 +12,7 @@ import type { RouteEndpoint } from '@/domain/routing/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
+import { useNearbyDeparturesStore } from '@/store/nearbyDeparturesStore';
 import { useRoutePlannerStore } from '@/store/routePlannerStore';
 
 import type { SearchBarHandle } from '../SearchBar';
@@ -76,6 +77,7 @@ export function useMainMapActions({
     clearSelectedStop();
     selectBikeStation(null);
     setLayersPanelOpen(false);
+    useNearbyDeparturesStore.getState().closePanel();
     stopTracking();
     setSearchOpen(false);
     setFavoritesOpen(false);
@@ -103,6 +105,7 @@ export function useMainMapActions({
       triggerLightHaptic();
       clearSelectedStop();
       setLayersPanelOpen(false);
+      useNearbyDeparturesStore.getState().closePanel();
       selectBikeStation(station);
     },
     [clearSelectedStop, pickingField, selectBikeStation, setLayersPanelOpen]
@@ -127,6 +130,7 @@ export function useMainMapActions({
       triggerLightHaptic();
       selectBikeStation(null);
       setLayersPanelOpen(false);
+      useNearbyDeparturesStore.getState().closePanel();
       if (isPlannerOpen) closePlanner();
       selectStop(stop);
     },
@@ -159,10 +163,12 @@ export function useMainMapActions({
       Keyboard.dismiss();
       triggerLightHaptic();
       if (result.kind === 'stop') {
+        useNearbyDeparturesStore.getState().closePanel();
         clearRoutePreview();
         selectStop(result.stop);
         return;
       }
+      useNearbyDeparturesStore.getState().closePanel();
       clearSelectedStop();
       stopTracking();
       const geometry = await transitRepo.getRouteDirectionGeometry(result.route.routeId, result.directionId, result.shapeId);

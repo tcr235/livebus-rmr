@@ -18,7 +18,8 @@ import { useAndroidBackNavigation } from './mainMap/useAndroidBackNavigation';
 import { useLiveFocusTracking } from './mainMap/useLiveFocusTracking';
 import { useMainMapActions } from './mainMap/useMainMapActions';
 import { useMainMapBootstrap } from './mainMap/useMainMapBootstrap';
-import { type MainMapProviderProps, useMainMapProviders } from './mainMap/useMainMapProviders';
+import { useMainMapProviders, type MainMapProviderProps } from './mainMap/useMainMapProviders';
+import { useNearbyDeparturesState } from './mainMap/useNearbyDeparturesState';
 import { useStopSheetState } from './mainMap/useStopSheetState';
 import { MapCanvas } from './MapCanvas';
 import { RouteDirectionBanner } from './RouteDirectionBanner';
@@ -65,6 +66,14 @@ export function MainMapScreen(props: MainMapScreenProps) {
     nowProvider,
   });
 
+  const nearby = useNearbyDeparturesState({
+    transitRepo,
+    userLocation: mapState.userLocation,
+    mapCenter,
+    favoriteRouteIds: favState.favoriteRouteIds,
+    nowProvider,
+  });
+
   const focus = useLiveFocusTracking({
     transitRepo,
     trackingProvider: providers.trackingProvider,
@@ -72,6 +81,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
     selectedStop: mapState.selectedStop,
     selectStop: mapState.selectStop,
     closePlanner: planner.closePlanner,
+    closeNearby: nearby.handleCloseNearby,
     nowProvider,
   });
 
@@ -107,6 +117,8 @@ export function MainMapScreen(props: MainMapScreenProps) {
     stopTracking: focus.stopTracking,
     selectedStop: mapState.selectedStop,
     clearSelectedStop: mapState.clearSelectedStop,
+    isNearbyOpen: nearby.isOpen,
+    closeNearby: nearby.handleCloseNearby,
     isLayersPanelOpen: microState.isLayersPanelOpen,
     setLayersPanelOpen: microState.setLayersPanelOpen,
     selectedBikeStation: microState.selectedBikeStation,
@@ -174,8 +186,10 @@ export function MainMapScreen(props: MainMapScreenProps) {
         showBikeStations={microState.layers.bikeStations}
         showCyclingNetwork={microState.layers.cyclingNetwork}
         showScooters={microState.layers.scooters}
-        showZoomHint={!mapState.selectedStop && !planner.isOpen}
-        bottomHintOffset={Math.max(insets.bottom, spacing.md) + 24}
+        showZoomHint={
+          !mapState.selectedStop && !planner.isOpen && !nearby.isOpen && !focus.activeSelection
+        }
+        bottomHintOffset={Math.max(insets.bottom, spacing.md) + 84}
         onSelectStop={actions.handleSelectStop}
         onSelectBikeStation={actions.handleSelectBikeStation}
         onSelectRoutePreviewStop={actions.handleSelectRoutePreviewStop}
@@ -230,6 +244,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
         favoriteStopsList={bootstrap.favoriteStopsList}
         sheet={sheet}
         focus={focus}
+        nearby={nearby}
         actions={actions}
         onCenterGps={() => void bootstrap.handleCenterGps()}
       />

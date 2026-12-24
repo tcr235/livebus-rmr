@@ -28,6 +28,8 @@ interface UseAndroidBackNavigationParams {
   stopTracking: () => void;
   selectedStop: Stop | null;
   clearSelectedStop: () => void;
+  isNearbyOpen?: boolean;
+  closeNearby?: () => void;
   isLayersPanelOpen: boolean;
   setLayersPanelOpen: (open: boolean) => void;
   selectedBikeStation: BikeStation | null;
@@ -60,6 +62,8 @@ export function useAndroidBackNavigation({
   stopTracking,
   selectedStop,
   clearSelectedStop,
+  isNearbyOpen = false,
+  closeNearby,
   isLayersPanelOpen,
   setLayersPanelOpen,
   selectedBikeStation,
@@ -108,6 +112,10 @@ export function useAndroidBackNavigation({
         clearSelectedStop();
         return true;
       }
+      if (isNearbyOpen) {
+        closeNearby?.();
+        return true;
+      }
       if (isLayersPanelOpen) {
         setLayersPanelOpen(false);
         return true;
@@ -132,6 +140,7 @@ export function useAndroidBackNavigation({
     cancelPickingOnMap,
     clearRoutePreview,
     clearSelectedStop,
+    closeNearby,
     closePlanner,
     completeOnboarding,
     favoritesRepo,
@@ -140,6 +149,7 @@ export function useAndroidBackNavigation({
     isDbReady,
     isFavoritesOpen,
     isLayersPanelOpen,
+    isNearbyOpen,
     isOnboardingVisible,
     isPlannerOpen,
     isSearchOpen,
