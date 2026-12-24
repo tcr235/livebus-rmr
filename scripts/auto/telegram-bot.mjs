@@ -291,22 +291,41 @@ async function handleStatus() {
   }
 
   const quota = checkQuota();
-  const cleanQuotaReason = quota.reason.replace(/^Cota OK\s*/i, '').replace(/\.$/, '').trim();
-  const quotaLine = quota.ok
-    ? `OK ${cleanQuotaReason}`
-    : `exit ${quota.exitCode}: ${quota.reason.split('\n')[0]}`;
+  const modeLine =
+    quota.mode === 'swap'
+      ? `**Modo agentes:** Swap (Claude Code \`${quota.builder?.model ?? 'sonnet'}\` → Gemini \`${quota.reviewer?.model ?? 'gemini-4-neon-medium'}\`)`
+      : quota.mode === 'normal'
+        ? '**Modo agentes:** Normal (Gemini → Claude AGY)'
+        : '**Modo agentes:** Bloqueado (cota baixa)';
+
+  const quotaLines = [];
+  const g = quota.groups?.gemini;
+  const c = quota.groups?.claude;
+  if (g && (g.sessionPct !== null || g.weeklyPct !== null) && c && (c.sessionPct !== null || c.weeklyPct !== null)) {
+    quotaLines.push(
+      `**Cota Gemini:** sessão ${g.sessionPct ?? 'n/a'}% | semanal ${g.weeklyPct ?? 'n/a'}%`,
+      `**Cota Claude AGY:** sessão ${c.sessionPct ?? 'n/a'}% | semanal ${c.weeklyPct ?? 'n/a'}%`
+    );
+  } else {
+    const cleanQuotaReason = quota.reason.replace(/^Cota OK\s*/i, '').replace(/\.$/, '').trim();
+    const quotaLine = quota.ok
+      ? `OK ${cleanQuotaReason}`
+      : `exit ${quota.exitCode}: ${quota.reason.split('\n')[0]}`;
+    quotaLines.push(`**Cota:** ${quotaLine}`);
+  }
 
   return [
     '**Busão RMR — Status**',
     '',
     `**Branch:** \`${branch}\``,
     `**Estado:** ${paused ? 'PAUSADO' : 'ATIVO'}`,
+    modeLine,
     ...activeLines,
     formatReleaseGateStatusLine(gate, batchSize),
     '',
     `**Backlog:** ${pending} pendente(s) | ${done} concluída(s) | ${blocked} bloqueada(s)`,
     `**Última execução:** ${lastInfo}`,
-    `**Cota:** ${quotaLine}`,
+    ...quotaLines,
   ].join('\n');
 }
 

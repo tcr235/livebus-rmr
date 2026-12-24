@@ -7,6 +7,7 @@ import {
   buildReleasePrBody,
   buildReleasePrTitle,
   chunkTelegramMessage,
+  classifyBucketGroup,
   createEmptyReleaseGate,
   detectAgyCapabilities,
   detectAgyQuotaError,
@@ -33,8 +34,10 @@ import {
   parseTelegramCommand,
   recordTaskInReleaseGate,
   removeTaskFromReleaseGate,
+  resolveLoopExecutionPlan,
   runReviewerWithRetry,
   shouldTriggerReleaseGate,
+  summarizeGroupQuotas,
   updateTaskStatus,
   validateAutomationBranch,
 } from '../../scripts/auto/auto-lib';
@@ -852,6 +855,84 @@ Flags:
       expect(discSubset.ok).toBe(true);
       expect(discSubset.discarded).toEqual(['P02', 'P04']);
       expect(discSubset.proposalsMd).toContain('- [ ] **P05**:');
+    });
+  });
+
+  describe('Role-Swap Fallback (Gemini <-> Claude Code)', () => {
+    const makeParsed = (gemini5h: number, geminiWeek: number, claude5h: number, claudeWeek: number) => ({
+      ok: true,
+      format: 'json' as const,
+      sessionPct: Math.min(gemini5h, claude5h),
+      weeklyPct: Math.min(geminiWeek, claudeWeek),
+      buckets: [
+        { id: 'gemini-5h', group: 'Gemini Models', window: 'session' as const, remainingPct: gemini5h, resetTime: null },
+        { id: 'gemini-weekly', group: 'Gemini Models', window: 'weekly' as const, remainingPct: geminiWeek, resetTime: null },
+        { id: '3p-5h', group: 'Claude and GPT models', window: 'session' as const, remainingPct: claude5h, resetTime: null },
+        { id: '3p-weekly', group: 'Claude and GPT models', window: 'weekly' as const, remainingPct: claudeWeek, resetTime: null },
+      ],
+      rawSummary: 'mock',
+    });
+
+    it('separa buckets por grupo Gemini e Claude AGY', () => {
+      expect(classifyBucketGroup({ group: 'Gemini Models', id: 'gemini-5h' })).toBe('gemini');
+      expect(classifyBucketGroup({ group: 'Claude and GPT models', id: '3p-weekly' })).toBe('claude');
+      expect(classifyBucketGroup({ group: 'Other', id: 'misc' })).toBe('other');
+
+      const groups = summarizeGroupQuotas(makeParsed(80, 50, 10, 30));
+      expect(groups.gemini).toEqual({ sessionPct: 80, weeklyPct: 50 });
+      expect(groups.claude).toEqual({ sessionPct: 10, weeklyPct: 30 });
+    });
+
+    it('mantém modo normal quando ambos os grupos estão acima da reserva', () => {
+      const plan = resolveLoopExecutionPlan(makeParsed(60, 48, 100, 32), {
+        claudeSwapEnabled: true,
+        builderModel: 'gemini-pro-orchestrator-neon',
+        reviewerModel: 'claude-opus-5-5-medium',
+      });
+      expect(plan.ok).toBe(true);
+      expect(plan.mode).toBe('normal');
+      expect(plan.builder).toEqual({ provider: 'agy', model: 'gemini-pro-orchestrator-neon', effort: null });
+      expect(plan.reviewer).toEqual({ provider: 'agy', model: 'claude-opus-5-5-medium', effort: null });
+    });
+
+    it('ativa modo Swap (Claude Code -> Gemini) quando Claude AGY ou Gemini Builder caem abaixo da reserva', () => {
+      const claudeLow = resolveLoopExecutionPlan(makeParsed(50, 40, 10, 18), {
+        claudeSwapEnabled: true,
+        claudeBuilderModel: 'sonnet',
+        claudeBuilderEffort: 'medium',
+        swapReviewerModel: 'gemini-4-neon-medium',
+      });
+      expect(claudeLow.ok).toBe(true);
+      expect(claudeLow.mode).toBe('swap');
+      expect(claudeLow.builder).toEqual({ provider: 'claude', model: 'sonnet', effort: 'medium' });
+      expect(claudeLow.reviewer).toEqual({ provider: 'agy', model: 'gemini-4-neon-medium', effort: null });
+
+      const geminiLow = resolveLoopExecutionPlan(makeParsed(12, 40, 80, 60), {
+        claudeSwapEnabled: true,
+        minSessionPct: 15,
+        minReviewSessionPct: 5,
+        swapReviewerModel: 'gemini-4-neon-medium',
+      });
+      expect(geminiLow.ok).toBe(true);
+      expect(geminiLow.mode).toBe('swap');
+      expect(geminiLow.swapReason).toContain('Gemini abaixo da reserva');
+    });
+
+    it('bloqueia quando Swap está desativado ou quando Gemini cai abaixo da reserva de review', () => {
+      const swapOff = resolveLoopExecutionPlan(makeParsed(50, 40, 10, 18), {
+        claudeSwapEnabled: false,
+      });
+      expect(swapOff.ok).toBe(false);
+      expect(swapOff.exitCode).toBe(2);
+      expect(swapOff.mode).toBe('blocked');
+
+      const geminiTooLow = resolveLoopExecutionPlan(makeParsed(3, 40, 10, 18), {
+        claudeSwapEnabled: true,
+        minReviewSessionPct: 5,
+      });
+      expect(geminiTooLow.ok).toBe(false);
+      expect(geminiTooLow.exitCode).toBe(2);
+      expect(geminiTooLow.reason).toContain('reserva mínima para review');
     });
   });
 });

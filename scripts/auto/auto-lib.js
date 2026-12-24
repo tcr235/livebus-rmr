@@ -467,6 +467,155 @@ function summarizeWindowPcts(buckets) {
 }
 
 /**
+ * Classifica o grupo de cota de um bucket do `agy usage --json`.
+ * @param {{ group?: string; id?: string }} bucket
+ * @returns {'gemini' | 'claude' | 'other'}
+ */
+function classifyBucketGroup(bucket) {
+  const key = `${bucket?.group ?? ''} ${bucket?.id ?? ''}`.toLowerCase();
+  if (/gemini|neon|carbon|helium|hydrogen|orchestrator/.test(key)) {
+    return 'gemini';
+  }
+  if (/claude|3p|anthropic|opus|sonnet|gpt/.test(key)) {
+    return 'claude';
+  }
+  return 'other';
+}
+
+/**
+ * Separa as janelas de cota (sessão 5h e semanal) por grupo (`gemini` vs `claude`).
+ * @param {object} parsed
+ */
+function summarizeGroupQuotas(parsed) {
+  const buckets = Array.isArray(parsed?.buckets) ? parsed.buckets : [];
+  const geminiBuckets = buckets.filter((b) => classifyBucketGroup(b) === 'gemini');
+  const claudeBuckets = buckets.filter((b) => classifyBucketGroup(b) === 'claude');
+  return {
+    gemini: summarizeWindowPcts(geminiBuckets),
+    claude: summarizeWindowPcts(claudeBuckets),
+    overall: {
+      sessionPct: parsed?.sessionPct ?? null,
+      weeklyPct: parsed?.weeklyPct ?? null,
+    },
+  };
+}
+
+function meetsQuotaReserve(windowSummary, minSessionPct, minWeeklyPct) {
+  const sessionOk =
+    windowSummary.sessionPct === null || windowSummary.sessionPct >= minSessionPct;
+  const weeklyOk =
+    windowSummary.weeklyPct === null || windowSummary.weeklyPct >= minWeeklyPct;
+  return sessionOk && weeklyOk;
+}
+
+/**
+ * Define o plano de execução do ciclo considerando o modo Role-Swap:
+ * - Normal: Builder Gemini (AGY) -> Reviewer Claude (AGY)
+ * - Swap: Builder Claude Code CLI -> Reviewer Gemini (AGY)
+ * - Blocked: cota insuficiente mesmo considerando o modo Swap
+ */
+function resolveLoopExecutionPlan(parsed, options = {}) {
+  const minSessionPct = Number.isFinite(options.minSessionPct) ? options.minSessionPct : 15;
+  const minWeeklyPct = Number.isFinite(options.minWeeklyPct) ? options.minWeeklyPct : 20;
+  const minReviewSessionPct = Number.isFinite(options.minReviewSessionPct)
+    ? options.minReviewSessionPct
+    : 5;
+  const minReviewWeeklyPct = Number.isFinite(options.minReviewWeeklyPct)
+    ? options.minReviewWeeklyPct
+    : 5;
+
+  const claudeSwapEnabled = Boolean(options.claudeSwapEnabled);
+  const builderModel = options.builderModel || null;
+  const reviewerModel = options.reviewerModel || null;
+  const claudeBuilderModel = options.claudeBuilderModel || 'sonnet';
+  const claudeBuilderEffort = options.claudeBuilderEffort || 'medium';
+  const swapReviewerModel = options.swapReviewerModel || 'gemini-4-neon-medium';
+
+  const groups = summarizeGroupQuotas(parsed);
+
+  if (!parsed || !parsed.ok) {
+    return {
+      ok: false,
+      status: 'error',
+      exitCode: 1,
+      mode: 'blocked',
+      swapReason: null,
+      reason: parsed?.reason ?? 'Falha ao ler cota do agy.',
+      groups,
+      builder: null,
+      reviewer: null,
+    };
+  }
+
+  const hasGemini = groups.gemini.sessionPct !== null || groups.gemini.weeklyPct !== null;
+  const hasClaude = groups.claude.sessionPct !== null || groups.claude.weeklyPct !== null;
+  const geminiSummary = hasGemini ? groups.gemini : groups.overall;
+  const claudeSummary = hasClaude ? groups.claude : groups.overall;
+
+  const geminiBuilderOk = meetsQuotaReserve(geminiSummary, minSessionPct, minWeeklyPct);
+  const claudeAgyOk = meetsQuotaReserve(claudeSummary, minSessionPct, minWeeklyPct);
+  const geminiReviewOk = meetsQuotaReserve(geminiSummary, minReviewSessionPct, minReviewWeeklyPct);
+
+  if (geminiBuilderOk && claudeAgyOk) {
+    return {
+      ok: true,
+      status: 'ok',
+      exitCode: 0,
+      mode: 'normal',
+      swapReason: null,
+      reason: `Modo Normal (Gemini: ${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem | Claude AGY: ${claudeSummary.sessionPct ?? 'n/a'}% 5h / ${claudeSummary.weeklyPct ?? 'n/a'}% sem)`,
+      groups,
+      builder: { provider: 'agy', model: builderModel, effort: null },
+      reviewer: { provider: 'agy', model: reviewerModel, effort: null },
+    };
+  }
+
+  if (claudeSwapEnabled && geminiReviewOk) {
+    const reasons = [];
+    if (!claudeAgyOk) {
+      reasons.push(
+        `Claude AGY abaixo da reserva (${claudeSummary.sessionPct ?? 'n/a'}% 5h / ${claudeSummary.weeklyPct ?? 'n/a'}% sem)`
+      );
+    }
+    if (!geminiBuilderOk) {
+      reasons.push(
+        `Gemini abaixo da reserva de Builder (${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem)`
+      );
+    }
+    const swapReason = reasons.join('; ');
+    return {
+      ok: true,
+      status: 'swap',
+      exitCode: 0,
+      mode: 'swap',
+      swapReason,
+      reason: `Modo Swap ativo (${swapReason}) — Builder: Claude Code (${claudeBuilderModel}/${claudeBuilderEffort}) | Reviewer: Gemini (${swapReviewerModel})`,
+      groups,
+      builder: { provider: 'claude', model: claudeBuilderModel, effort: claudeBuilderEffort },
+      reviewer: { provider: 'agy', model: swapReviewerModel, effort: null },
+    };
+  }
+
+  const baseReason = evaluateQuota(parsed, { minSessionPct, minWeeklyPct }).reason;
+  const reason =
+    claudeSwapEnabled && !geminiReviewOk
+      ? `Gemini também abaixo da reserva mínima para review (${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem < ${minReviewSessionPct}%/${minReviewWeeklyPct}%).`
+      : baseReason;
+
+  return {
+    ok: false,
+    status: 'low_quota',
+    exitCode: 2,
+    mode: 'blocked',
+    swapReason: null,
+    reason,
+    groups,
+    builder: null,
+    reviewer: null,
+  };
+}
+
+/**
  * Faz parsing resiliente da saída de `agy usage --json` (JSON, NDJSON stream-json, plano ou texto).
  * @param {string} rawStdout
  */
@@ -1758,6 +1907,9 @@ module.exports = {
   detectAgyCapabilities,
   parseQuotaOutput,
   evaluateQuota,
+  classifyBucketGroup,
+  summarizeGroupQuotas,
+  resolveLoopExecutionPlan,
   isQuotaErrorText,
   detectAgyQuotaError,
   REVIEWER_JSON_SCHEMA,

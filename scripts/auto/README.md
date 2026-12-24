@@ -75,6 +75,12 @@ Ao iniciar, o bot registra automaticamente o menu nativo clicável via `setMyCom
 - **Regra de `git worktree`:** nunca usa `gh pr merge --delete-branch` porque `main` permanece checked out em `~/livebus`. O merge é feito com `--squash --subject "<english-title>"` seguido de `git fetch origin main && git reset --hard origin/main`.
 - **Commits em inglês:** todos os commits gerados pela automação, títulos de PR e squash merge seguem **Conventional Commits em inglês** (`<type>(<scope>): <subject>`, imperativo, minúscula, `<= 72` caracteres, sem ponto final). `summary`, `capabilityAdded`, backlog, propostas e Telegram continuam em português.
 
+## Fallback Role-Swap (Claude Code CLI + Reviewer Gemini)
+Quando `AUTO_CLAUDE_SWAP_ENABLED=true` e a cota do Claude (ou do Gemini para Builder) no Antigravity cai abaixo da reserva mínima:
+- **Builder:** troca automaticamente para a CLI local `claude` (`AUTO_CLAUDE_BUILDER_MODEL=sonnet`, `AUTO_CLAUDE_BUILDER_EFFORT=medium`).
+- **Reviewer:** troca para o Gemini do Antigravity (`AUTO_FALLBACK_REVIEWER_MODEL=gemini-4-neon-medium`), preservando independência entre famílias de modelos.
+- **Pausa automática:** ocorre apenas se o Gemini também cair abaixo de `AUTO_MIN_REVIEW_GEMINI_PCT` (padrão `5%`) ou se o próprio `claude` retornar erro de cota.
+
 ## Segurança
 - O loop (`run-loop.mjs`), o Scout (`run-scout.mjs`) e os commits do bot recusam operar em `main`, `master` ou fora da branch isolada `auto/improvements`.
 - Segredos ficam exclusivamente em `~/.config/busao-auto.env` (`chmod 600`), fora do Git.

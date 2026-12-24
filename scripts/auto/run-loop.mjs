@@ -18,7 +18,12 @@ import {
   updateTaskStatus,
   validateAutomationBranch,
 } from './auto-lib.js';
-import { loadAutoEnv, runAgyPrompt, withFileLock } from './agy-client.mjs';
+import {
+  isClaudeSwapEnabled,
+  loadAutoEnv,
+  runAgentPrompt,
+  withFileLock,
+} from './agy-client.mjs';
 import { checkQuota } from './check-quota.mjs';
 import { sendTelegram } from './notify.mjs';
 import {
@@ -41,6 +46,19 @@ const PAUSE_FILE = path.join(REPO_ROOT, '.auto-loop.paused');
 const MD_LOCK_FILE = path.join(REPO_ROOT, '.auto-md.lock');
 const REQUIRED_BRANCH = process.env.AUTO_BRANCH || 'auto/improvements';
 const MAX_FAILURES_PER_TASK = 2;
+const CLAUDE_BUILDER_MODEL = process.env.AUTO_CLAUDE_BUILDER_MODEL || 'sonnet';
+const CLAUDE_BUILDER_EFFORT = process.env.AUTO_CLAUDE_BUILDER_EFFORT || 'medium';
+const SWAP_REVIEWER_MODEL = process.env.AUTO_FALLBACK_REVIEWER_MODEL || 'gemini-4-neon-medium';
+
+function formatRoleStage(baseStage, role, executionMode) {
+  if (role?.provider === 'claude') {
+    return `${baseStage} (Claude Code)`;
+  }
+  if (executionMode === 'swap' && baseStage.startsWith('Reviewer')) {
+    return `${baseStage} (Gemini)`;
+  }
+  return baseStage;
+}
 
 const PROTECTED_CONTROL_FILES = [
   'AUTONOMOUS_BACKLOG.md',
@@ -424,19 +442,65 @@ async function runLoop() {
   const state = loadState();
   const agentsMd = fs.existsSync(AGENTS_FILE) ? fs.readFileSync(AGENTS_FILE, 'utf8') : '';
 
-  // 1) Agente 2 — Builder
-  setActiveTaskStage(state, task, 'Builder');
-  let builderRun = runAgyPrompt({
+  let executionMode = quota.mode || 'normal';
+  let activeBuilder = quota.builder || {
+    provider: 'agy',
+    model: process.env.AUTO_BUILDER_MODEL || null,
+    effort: null,
+  };
+  let activeReviewer = quota.reviewer || {
+    provider: 'agy',
+    model: process.env.AUTO_REVIEWER_MODEL || null,
+    effort: null,
+  };
+  appendLog(
+    `[loop] Modo ${executionMode.toUpperCase()} — Builder=${activeBuilder.provider}:${activeBuilder.model ?? 'default'} | Reviewer=${activeReviewer.provider}:${activeReviewer.model ?? 'default'} (${quota.reason})`
+  );
+
+  // 1) Agente 2 — Builder (com fallback automático para Claude Code CLI em modo swap)
+  setActiveTaskStage(state, task, formatRoleStage('Builder', activeBuilder, executionMode));
+  let builderRun = runAgentPrompt({
+    provider: activeBuilder.provider,
+    model: activeBuilder.model,
+    effort: activeBuilder.effort,
     prompt: buildBuilderPrompt(task),
     cwd: REPO_ROOT,
     mode: 'builder',
   });
   restoreControlFiles();
 
+  if (builderRun.isQuotaError && executionMode === 'normal' && isClaudeSwapEnabled()) {
+    revertWorktree();
+    executionMode = 'swap';
+    activeBuilder = {
+      provider: 'claude',
+      model: CLAUDE_BUILDER_MODEL,
+      effort: CLAUDE_BUILDER_EFFORT,
+    };
+    activeReviewer = {
+      provider: 'agy',
+      model: SWAP_REVIEWER_MODEL,
+      effort: null,
+    };
+    appendLog(
+      `[loop] Cota do Builder AGY atingida em ${task.id}. Ativando Modo Swap (Claude Code ${CLAUDE_BUILDER_MODEL}/${CLAUDE_BUILDER_EFFORT} -> Gemini ${SWAP_REVIEWER_MODEL}).`
+    );
+    setActiveTaskStage(state, task, formatRoleStage('Builder', activeBuilder, executionMode));
+    builderRun = runAgentPrompt({
+      provider: activeBuilder.provider,
+      model: activeBuilder.model,
+      effort: activeBuilder.effort,
+      prompt: buildBuilderPrompt(task),
+      cwd: REPO_ROOT,
+      mode: 'builder',
+    });
+    restoreControlFiles();
+  }
+
   if (builderRun.isQuotaError) {
     revertWorktree();
     clearActiveTask(state);
-    appendLog(`[loop] Cota esgotada durante Builder em ${task.id}. Worktree revertido sem contar falha.`);
+    appendLog(`[loop] Cota esgotada durante Builder (${activeBuilder.provider}) em ${task.id}. Worktree revertido sem contar falha.`);
     await sendTelegram(
       `**Busão RMR — Cota esgotada durante ${task.id}**\n\nWorktree revertido sem contar falha. Retomarei após o reset.`
     );
@@ -452,8 +516,11 @@ async function runLoop() {
   let gate = runDeterministicGate();
   if (!gate.ok) {
     appendLog(`[loop] Portão falhou em ${task.id}. Acionando 1 turno de reparo no Builder.`);
-    setActiveTaskStage(state, task, 'Reparo do Builder');
-    builderRun = runAgyPrompt({
+    setActiveTaskStage(state, task, formatRoleStage('Reparo do Builder', activeBuilder, executionMode));
+    builderRun = runAgentPrompt({
+      provider: activeBuilder.provider,
+      model: activeBuilder.model,
+      effort: activeBuilder.effort,
       prompt: buildBuilderPrompt(task, `Os testes/verificações falharam:\n${gate.errorOutput}`),
       cwd: REPO_ROOT,
       mode: 'builder',
@@ -486,10 +553,13 @@ async function runLoop() {
       process.exit(1);
     }
 
-    setActiveTaskStage(state, task, 'Reviewer');
-    const reviewAttempt = await runReviewerWithRetry({
+    setActiveTaskStage(state, task, formatRoleStage('Reviewer', activeReviewer, executionMode));
+    let reviewAttempt = await runReviewerWithRetry({
       invokeReviewer: ({ strictRetry }) =>
-        runAgyPrompt({
+        runAgentPrompt({
+          provider: activeReviewer.provider,
+          model: activeReviewer.model,
+          effort: activeReviewer.effort,
           prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
           cwd: REPO_ROOT,
           mode: 'readonly',
@@ -504,6 +574,39 @@ async function runLoop() {
         );
       },
     });
+
+    if (reviewAttempt.isQuotaError && executionMode === 'normal' && isClaudeSwapEnabled()) {
+      executionMode = 'swap';
+      activeReviewer = {
+        provider: 'agy',
+        model: SWAP_REVIEWER_MODEL,
+        effort: null,
+      };
+      appendLog(
+        `[loop] Cota do Reviewer Claude AGY atingida em ${task.id}. Reexecutando Reviewer com Gemini (${SWAP_REVIEWER_MODEL}) sem reverter o Builder.`
+      );
+      setActiveTaskStage(state, task, formatRoleStage('Reviewer', activeReviewer, executionMode));
+      reviewAttempt = await runReviewerWithRetry({
+        invokeReviewer: ({ strictRetry }) =>
+          runAgentPrompt({
+            provider: activeReviewer.provider,
+            model: activeReviewer.model,
+            effort: activeReviewer.effort,
+            prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
+            cwd: REPO_ROOT,
+            mode: 'readonly',
+            outputFormat: 'json',
+            jsonSchema: REVIEWER_JSON_SCHEMA,
+          }),
+        parseOutput: parseReviewerOutput,
+        onRetry: ({ run, reason }) => {
+          const snippet = formatFailureSnippet(run?.stdout, run?.stderr, 500);
+          appendLog(
+            `[loop] Reviewer (Gemini swap) tentativa 1 inválida em ${task.id} (exit=${run?.exitCode ?? 'unknown'}): ${reason} | ${snippet}. Executando 1 retry barato.`
+          );
+        },
+      });
+    }
 
     if (reviewAttempt.isQuotaError) {
       revertWorktree();
@@ -539,8 +642,11 @@ async function runLoop() {
     }
 
     appendLog(`[loop] Reviewer pediu ajustes em ${task.id}: ${review.issues.join('; ')}`);
-    setActiveTaskStage(state, task, 'Ajuste pós-Reviewer');
-    const fixRun = runAgyPrompt({
+    setActiveTaskStage(state, task, formatRoleStage('Ajuste pós-Reviewer', activeBuilder, executionMode));
+    const fixRun = runAgentPrompt({
+      provider: activeBuilder.provider,
+      model: activeBuilder.model,
+      effort: activeBuilder.effort,
       prompt: buildBuilderPrompt(
         task,
         `O Reviewer solicitou os seguintes ajustes:\n- ${review.issues.join('\n- ')}`
@@ -641,6 +747,7 @@ async function runLoop() {
     '',
     `**Lote atual:** ${updatedGate.tasks.length}/${batchSize}`,
     `**Commit:** \`${commitMsg}\``,
+    ...(executionMode === 'swap' ? ['**Modo:** Swap (Claude Code → Gemini)'] : []),
     '',
     '**Resumo:**',
     review.summary || task.description,

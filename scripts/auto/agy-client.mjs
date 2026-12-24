@@ -270,7 +270,130 @@ export function runAgyPrompt({
     stdout,
     stderr,
     commandUsed: `${agyBin} ${logArgs.join(' ')}`,
+    provider: 'agy',
   };
+}
+
+export function resolveClaudeBinary() {
+  const candidates = [
+    process.env.CLAUDE_BIN,
+    path.join(os.homedir(), '.local', 'bin', 'claude'),
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  try {
+    const resolved = execFileSync('which', ['claude'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (resolved) {
+      return resolved.split(/\r?\n/)[0];
+    }
+  } catch {
+    // não encontrado no PATH
+  }
+  return null;
+}
+
+export function isClaudeSwapEnabled() {
+  const raw = String(process.env.AUTO_CLAUDE_SWAP_ENABLED ?? '').trim();
+  return /^(1|true|yes|on)$/i.test(raw) && Boolean(resolveClaudeBinary());
+}
+
+export function runClaudePrompt({
+  prompt,
+  cwd,
+  mode = 'builder',
+  model = null,
+  effort = null,
+  outputFormat = null,
+  jsonSchema = null,
+  timeoutMs = 15 * 60 * 1000,
+}) {
+  const claudeBin = resolveClaudeBinary();
+  if (!claudeBin) {
+    return {
+      ok: false,
+      missingBinary: true,
+      isQuotaError: false,
+      exitCode: 3,
+      stdout: '',
+      stderr: 'CLI `claude` não encontrada neste host.',
+      commandUsed: null,
+      provider: 'claude',
+    };
+  }
+
+  const args = ['-p', '--no-session-persistence'];
+  const logArgs = ['-p', '--no-session-persistence'];
+
+  const effectiveModel = model || process.env.AUTO_CLAUDE_BUILDER_MODEL || 'sonnet';
+  if (effectiveModel) {
+    args.push('--model', effectiveModel);
+    logArgs.push('--model', effectiveModel);
+  }
+  const effectiveEffort = effort || process.env.AUTO_CLAUDE_BUILDER_EFFORT || 'medium';
+  if (effectiveEffort) {
+    args.push('--effort', effectiveEffort);
+    logArgs.push('--effort', effectiveEffort);
+  }
+
+  if (mode === 'builder') {
+    const disallowed =
+      'Bash(git commit*) Bash(git push*) Bash(git pull*) Bash(git reset*) Bash(git checkout*)';
+    args.push('--permission-mode', 'auto', '--disallowedTools', disallowed);
+    logArgs.push('--permission-mode', 'auto', '--disallowedTools', '<git-guards>');
+  } else {
+    args.push('--tools', '');
+    logArgs.push('--tools', '""');
+  }
+
+  if (jsonSchema) {
+    const format = outputFormat || 'json';
+    const schemaString = typeof jsonSchema === 'string' ? jsonSchema : JSON.stringify(jsonSchema);
+    args.push('--output-format', format, '--json-schema', schemaString);
+    logArgs.push('--output-format', format, '--json-schema', '<schema>');
+  } else if (outputFormat) {
+    args.push('--output-format', outputFormat);
+    logArgs.push('--output-format', outputFormat);
+  }
+
+  const run = spawnSync(claudeBin, args, {
+    cwd,
+    input: String(prompt ?? ''),
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    maxBuffer: 10 * 1024 * 1024,
+    env: process.env,
+  });
+
+  const stdout = run.stdout ?? '';
+  const stderr = run.stderr ?? (run.error ? run.error.message : '');
+  const exitCode = run.status ?? (run.error ? 1 : 0);
+  const ok = exitCode === 0 && !run.error;
+
+  return {
+    ok,
+    missingBinary: Boolean(run.error && run.error.code === 'ENOENT'),
+    isQuotaError: detectAgyQuotaError({ ok, exitCode, stdout, stderr }),
+    exitCode,
+    stdout,
+    stderr,
+    commandUsed: `${claudeBin} ${logArgs.join(' ')}`,
+    provider: 'claude',
+  };
+}
+
+export function runAgentPrompt({ provider = 'agy', ...rest }) {
+  if (provider === 'claude') {
+    return runClaudePrompt(rest);
+  }
+  return runAgyPrompt(rest);
 }
 
 /**

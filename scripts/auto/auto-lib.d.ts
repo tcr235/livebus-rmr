@@ -44,6 +44,35 @@ export interface QuotaEvaluation {
   weeklyPct: number | null;
 }
 
+export interface QuotaWindowSummary {
+  sessionPct: number | null;
+  weeklyPct: number | null;
+}
+
+export interface GroupQuotaSummary {
+  gemini: QuotaWindowSummary;
+  claude: QuotaWindowSummary;
+  overall: QuotaWindowSummary;
+}
+
+export interface AgentRoleTarget {
+  provider: 'agy' | 'claude';
+  model: string | null;
+  effort: string | null;
+}
+
+export interface LoopExecutionPlan {
+  ok: boolean;
+  status: 'ok' | 'swap' | 'low_quota' | 'error';
+  exitCode: 0 | 1 | 2;
+  mode: 'normal' | 'swap' | 'blocked';
+  swapReason: string | null;
+  reason: string;
+  groups: GroupQuotaSummary;
+  builder: AgentRoleTarget | null;
+  reviewer: AgentRoleTarget | null;
+}
+
 export interface ReviewerDecision {
   decision: 'APPROVE' | 'REQUEST_CHANGES';
   commitMessage: string;
@@ -168,6 +197,23 @@ export function evaluateQuota(
   parsed: ParsedQuota,
   thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
 ): QuotaEvaluation;
+export function classifyBucketGroup(bucket: { group?: string; id?: string }): 'gemini' | 'claude' | 'other';
+export function summarizeGroupQuotas(parsed: ParsedQuota): GroupQuotaSummary;
+export function resolveLoopExecutionPlan(
+  parsed: ParsedQuota,
+  options?: {
+    minSessionPct?: number;
+    minWeeklyPct?: number;
+    minReviewSessionPct?: number;
+    minReviewWeeklyPct?: number;
+    claudeSwapEnabled?: boolean;
+    builderModel?: string | null;
+    reviewerModel?: string | null;
+    claudeBuilderModel?: string;
+    claudeBuilderEffort?: string;
+    swapReviewerModel?: string;
+  }
+): LoopExecutionPlan;
 export function isQuotaErrorText(text: string): boolean;
 export function detectAgyQuotaError(run?: {
   ok?: boolean;
