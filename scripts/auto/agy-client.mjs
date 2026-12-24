@@ -348,6 +348,9 @@ export function runClaudePrompt({
       'Bash(git commit*) Bash(git push*) Bash(git pull*) Bash(git reset*) Bash(git checkout*)';
     args.push('--permission-mode', 'auto', '--disallowedTools', disallowed);
     logArgs.push('--permission-mode', 'auto', '--disallowedTools', '<git-guards>');
+  } else if (mode === 'scout') {
+    args.push('--permission-mode', 'auto', '--tools', 'WebSearch,WebFetch');
+    logArgs.push('--permission-mode', 'auto', '--tools', 'WebSearch,WebFetch');
   } else {
     args.push('--tools', '');
     logArgs.push('--tools', '""');

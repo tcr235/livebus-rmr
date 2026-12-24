@@ -294,9 +294,16 @@ async function handleStatus() {
   const modeLine =
     quota.mode === 'swap'
       ? `**Modo agentes:** Swap (Claude Code \`${quota.builder?.model ?? 'sonnet'}\` → Gemini \`${quota.reviewer?.model ?? 'gemini-4-neon-medium'}\`)`
-      : quota.mode === 'normal'
-        ? '**Modo agentes:** Normal (Gemini → Claude AGY)'
-        : '**Modo agentes:** Bloqueado (cota baixa)';
+      : quota.mode === 'claude_full'
+        ? `**Modo agentes:** Claude Full (Claude Code \`${quota.builder?.model ?? 'sonnet'}\` → \`${quota.reviewer?.model ?? 'opus'}\`)`
+        : quota.mode === 'normal'
+          ? '**Modo agentes:** Normal (Gemini → Claude AGY)'
+          : '**Modo agentes:** Bloqueado (cota baixa)';
+
+  const scoutLine =
+    quota.scout?.provider === 'claude'
+      ? `**Scout:** fallback Claude Code (\`${quota.scout.model}/${quota.scout.effort}\`)`
+      : null;
 
   const quotaLines = [];
   const g = quota.groups?.gemini;
@@ -320,6 +327,7 @@ async function handleStatus() {
     `**Branch:** \`${branch}\``,
     `**Estado:** ${paused ? 'PAUSADO' : 'ATIVO'}`,
     modeLine,
+    ...(scoutLine ? [scoutLine] : []),
     ...activeLines,
     formatReleaseGateStatusLine(gate, batchSize),
     '',

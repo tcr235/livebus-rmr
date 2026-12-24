@@ -48,11 +48,13 @@ const REQUIRED_BRANCH = process.env.AUTO_BRANCH || 'auto/improvements';
 const MAX_FAILURES_PER_TASK = 2;
 const CLAUDE_BUILDER_MODEL = process.env.AUTO_CLAUDE_BUILDER_MODEL || 'sonnet';
 const CLAUDE_BUILDER_EFFORT = process.env.AUTO_CLAUDE_BUILDER_EFFORT || 'medium';
+const CLAUDE_REVIEWER_MODEL = process.env.AUTO_CLAUDE_REVIEWER_MODEL || 'opus';
+const CLAUDE_REVIEWER_EFFORT = process.env.AUTO_CLAUDE_REVIEWER_EFFORT || 'medium';
 const SWAP_REVIEWER_MODEL = process.env.AUTO_FALLBACK_REVIEWER_MODEL || 'gemini-4-neon-medium';
 
 function formatRoleStage(baseStage, role, executionMode) {
   if (role?.provider === 'claude') {
-    return `${baseStage} (Claude Code)`;
+    return `${baseStage} (Claude Code ${role.model || 'sonnet'})`;
   }
   if (executionMode === 'swap' && baseStage.startsWith('Reviewer')) {
     return `${baseStage} (Gemini)`;
@@ -575,37 +577,72 @@ async function runLoop() {
       },
     });
 
-    if (reviewAttempt.isQuotaError && executionMode === 'normal' && isClaudeSwapEnabled()) {
-      executionMode = 'swap';
-      activeReviewer = {
-        provider: 'agy',
-        model: SWAP_REVIEWER_MODEL,
-        effort: null,
-      };
-      appendLog(
-        `[loop] Cota do Reviewer Claude AGY atingida em ${task.id}. Reexecutando Reviewer com Gemini (${SWAP_REVIEWER_MODEL}) sem reverter o Builder.`
-      );
-      setActiveTaskStage(state, task, formatRoleStage('Reviewer', activeReviewer, executionMode));
-      reviewAttempt = await runReviewerWithRetry({
-        invokeReviewer: ({ strictRetry }) =>
-          runAgentPrompt({
-            provider: activeReviewer.provider,
-            model: activeReviewer.model,
-            effort: activeReviewer.effort,
-            prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
-            cwd: REPO_ROOT,
-            mode: 'readonly',
-            outputFormat: 'json',
-            jsonSchema: REVIEWER_JSON_SCHEMA,
-          }),
-        parseOutput: parseReviewerOutput,
-        onRetry: ({ run, reason }) => {
-          const snippet = formatFailureSnippet(run?.stdout, run?.stderr, 500);
-          appendLog(
-            `[loop] Reviewer (Gemini swap) tentativa 1 inválida em ${task.id} (exit=${run?.exitCode ?? 'unknown'}): ${reason} | ${snippet}. Executando 1 retry barato.`
-          );
-        },
-      });
+    if (reviewAttempt.isQuotaError && activeReviewer.provider === 'agy' && isClaudeSwapEnabled()) {
+      if (executionMode === 'normal') {
+        executionMode = 'swap';
+        activeReviewer = {
+          provider: 'agy',
+          model: SWAP_REVIEWER_MODEL,
+          effort: null,
+        };
+        appendLog(
+          `[loop] Cota do Reviewer Claude AGY atingida em ${task.id}. Reexecutando Reviewer com Gemini (${SWAP_REVIEWER_MODEL}) sem reverter o Builder.`
+        );
+        setActiveTaskStage(state, task, formatRoleStage('Reviewer', activeReviewer, executionMode));
+        reviewAttempt = await runReviewerWithRetry({
+          invokeReviewer: ({ strictRetry }) =>
+            runAgentPrompt({
+              provider: activeReviewer.provider,
+              model: activeReviewer.model,
+              effort: activeReviewer.effort,
+              prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
+              cwd: REPO_ROOT,
+              mode: 'readonly',
+              outputFormat: 'json',
+              jsonSchema: REVIEWER_JSON_SCHEMA,
+            }),
+          parseOutput: parseReviewerOutput,
+          onRetry: ({ run, reason }) => {
+            const snippet = formatFailureSnippet(run?.stdout, run?.stderr, 500);
+            appendLog(
+              `[loop] Reviewer (Gemini swap) tentativa 1 inválida em ${task.id} (exit=${run?.exitCode ?? 'unknown'}): ${reason} | ${snippet}. Executando 1 retry barato.`
+            );
+          },
+        });
+      }
+
+      if (reviewAttempt.isQuotaError && activeReviewer.provider === 'agy') {
+        executionMode = 'claude_full';
+        activeReviewer = {
+          provider: 'claude',
+          model: CLAUDE_REVIEWER_MODEL,
+          effort: CLAUDE_REVIEWER_EFFORT,
+        };
+        appendLog(
+          `[loop] Cota do Reviewer Gemini também atingida em ${task.id}. Reexecutando Reviewer com Claude Code (${CLAUDE_REVIEWER_MODEL}/${CLAUDE_REVIEWER_EFFORT}) sem reverter o Builder.`
+        );
+        setActiveTaskStage(state, task, formatRoleStage('Reviewer', activeReviewer, executionMode));
+        reviewAttempt = await runReviewerWithRetry({
+          invokeReviewer: ({ strictRetry }) =>
+            runAgentPrompt({
+              provider: activeReviewer.provider,
+              model: activeReviewer.model,
+              effort: activeReviewer.effort,
+              prompt: buildReviewerPrompt(task, agentsMd, diffBundle, { strictRetry }),
+              cwd: REPO_ROOT,
+              mode: 'readonly',
+              outputFormat: 'json',
+              jsonSchema: REVIEWER_JSON_SCHEMA,
+            }),
+          parseOutput: parseReviewerOutput,
+          onRetry: ({ run, reason }) => {
+            const snippet = formatFailureSnippet(run?.stdout, run?.stderr, 500);
+            appendLog(
+              `[loop] Reviewer (Claude Code) tentativa 1 inválida em ${task.id} (exit=${run?.exitCode ?? 'unknown'}): ${reason} | ${snippet}. Executando 1 retry barato.`
+            );
+          },
+        });
+      }
     }
 
     if (reviewAttempt.isQuotaError) {
@@ -747,7 +784,11 @@ async function runLoop() {
     '',
     `**Lote atual:** ${updatedGate.tasks.length}/${batchSize}`,
     `**Commit:** \`${commitMsg}\``,
-    ...(executionMode === 'swap' ? ['**Modo:** Swap (Claude Code → Gemini)'] : []),
+    ...(executionMode === 'swap'
+      ? [`**Modo:** Swap (Claude Code \`${activeBuilder.model}\` → Gemini \`${activeReviewer.model}\`)`]
+      : executionMode === 'claude_full'
+        ? [`**Modo:** Claude Full (Claude Code \`${activeBuilder.model}\` → Claude Code \`${activeReviewer.model}\`)`]
+        : []),
     '',
     '**Resumo:**',
     review.summary || task.description,

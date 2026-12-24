@@ -527,8 +527,13 @@ function resolveLoopExecutionPlan(parsed, options = {}) {
   const claudeSwapEnabled = Boolean(options.claudeSwapEnabled);
   const builderModel = options.builderModel || null;
   const reviewerModel = options.reviewerModel || null;
+  const scoutModel = options.scoutModel || null;
   const claudeBuilderModel = options.claudeBuilderModel || 'sonnet';
   const claudeBuilderEffort = options.claudeBuilderEffort || 'medium';
+  const claudeReviewerModel = options.claudeReviewerModel || 'opus';
+  const claudeReviewerEffort = options.claudeReviewerEffort || 'medium';
+  const claudeScoutModel = options.claudeScoutModel || 'opus';
+  const claudeScoutEffort = options.claudeScoutEffort || 'medium';
   const swapReviewerModel = options.swapReviewerModel || 'gemini-4-neon-medium';
 
   const groups = summarizeGroupQuotas(parsed);
@@ -544,6 +549,7 @@ function resolveLoopExecutionPlan(parsed, options = {}) {
       groups,
       builder: null,
       reviewer: null,
+      scout: null,
     };
   }
 
@@ -556,6 +562,13 @@ function resolveLoopExecutionPlan(parsed, options = {}) {
   const claudeAgyOk = meetsQuotaReserve(claudeSummary, minSessionPct, minWeeklyPct);
   const geminiReviewOk = meetsQuotaReserve(geminiSummary, minReviewSessionPct, minReviewWeeklyPct);
 
+  // Scout volta automaticamente ao Antigravity assim que Gemini resetar acima da reserva
+  const scout = geminiBuilderOk
+    ? { provider: 'agy', model: scoutModel, effort: null }
+    : claudeSwapEnabled
+      ? { provider: 'claude', model: claudeScoutModel, effort: claudeScoutEffort }
+      : null;
+
   if (geminiBuilderOk && claudeAgyOk) {
     return {
       ok: true,
@@ -567,6 +580,7 @@ function resolveLoopExecutionPlan(parsed, options = {}) {
       groups,
       builder: { provider: 'agy', model: builderModel, effort: null },
       reviewer: { provider: 'agy', model: reviewerModel, effort: null },
+      scout,
     };
   }
 
@@ -593,25 +607,38 @@ function resolveLoopExecutionPlan(parsed, options = {}) {
       groups,
       builder: { provider: 'claude', model: claudeBuilderModel, effort: claudeBuilderEffort },
       reviewer: { provider: 'agy', model: swapReviewerModel, effort: null },
+      scout,
+    };
+  }
+
+  if (claudeSwapEnabled && !geminiReviewOk) {
+    const swapReason = `Gemini abaixo da reserva de review (${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem < ${minReviewSessionPct}%/${minReviewWeeklyPct}%)`;
+    return {
+      ok: true,
+      status: 'claude_full',
+      exitCode: 0,
+      mode: 'claude_full',
+      swapReason,
+      reason: `Modo Claude Full ativo (${swapReason}) — Builder: Claude Code (${claudeBuilderModel}/${claudeBuilderEffort}) | Reviewer: Claude Code (${claudeReviewerModel}/${claudeReviewerEffort})`,
+      groups,
+      builder: { provider: 'claude', model: claudeBuilderModel, effort: claudeBuilderEffort },
+      reviewer: { provider: 'claude', model: claudeReviewerModel, effort: claudeReviewerEffort },
+      scout,
     };
   }
 
   const baseReason = evaluateQuota(parsed, { minSessionPct, minWeeklyPct }).reason;
-  const reason =
-    claudeSwapEnabled && !geminiReviewOk
-      ? `Gemini também abaixo da reserva mínima para review (${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem < ${minReviewSessionPct}%/${minReviewWeeklyPct}%).`
-      : baseReason;
-
   return {
     ok: false,
     status: 'low_quota',
     exitCode: 2,
     mode: 'blocked',
     swapReason: null,
-    reason,
+    reason: baseReason,
     groups,
     builder: null,
     reviewer: null,
+    scout,
   };
 }
 

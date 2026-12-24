@@ -8,7 +8,7 @@ import {
   parseScoutOutput,
   validateAutomationBranch,
 } from './auto-lib.js';
-import { loadAutoEnv, runAgyPrompt, withFileLock } from './agy-client.mjs';
+import { isClaudeSwapEnabled, loadAutoEnv, runAgentPrompt, withFileLock } from './agy-client.mjs';
 import { checkQuota } from './check-quota.mjs';
 import { sendTelegram } from './notify.mjs';
 
@@ -82,11 +82,12 @@ async function runScout() {
   }
 
   const quota = checkQuota();
-  if (quota.exitCode === 2) {
-    console.log(`[scout] Cota abaixo da reserva: ${quota.reason}`);
-    process.exit(0);
-  }
-  if (!quota.ok) {
+  let activeScout = quota.scout;
+  if (!activeScout) {
+    if (quota.exitCode === 2) {
+      console.log(`[scout] Cota abaixo da reserva: ${quota.reason}`);
+      process.exit(0);
+    }
     console.error(`[scout] ERRO de cota (exit ${quota.exitCode}): ${quota.reason}`);
     process.exit(1);
   }
@@ -96,23 +97,52 @@ async function runScout() {
   const proposalsMd = fs.existsSync(PROPOSALS_FILE) ? fs.readFileSync(PROPOSALS_FILE, 'utf8') : '';
 
   if (dryRun) {
-    console.log(`[scout] --dry-run OK. Tamanho do prompt ~${capabilitiesMd.length + backlogMd.length + proposalsMd.length} chars.`);
+    console.log(
+      `[scout] --dry-run OK (${activeScout.provider}:${activeScout.model ?? 'default'}${activeScout.effort ? `/${activeScout.effort}` : ''}). Tamanho do prompt ~${capabilitiesMd.length + backlogMd.length + proposalsMd.length} chars.`
+    );
     process.exit(0);
   }
 
-  const run = runAgyPrompt({
-    prompt: buildScoutPrompt(capabilitiesMd, backlogMd, proposalsMd),
+  const scoutPrompt = buildScoutPrompt(capabilitiesMd, backlogMd, proposalsMd);
+  console.log(
+    `[scout] Executando com ${activeScout.provider}:${activeScout.model ?? 'default'}${activeScout.effort ? `/${activeScout.effort}` : ''}.`
+  );
+  let run = runAgentPrompt({
+    provider: activeScout.provider,
+    model: activeScout.model,
+    effort: activeScout.effort,
+    prompt: scoutPrompt,
     cwd: REPO_ROOT,
-    mode: 'readonly',
-    model: process.env.AUTO_SCOUT_MODEL || process.env.AUTO_REVIEWER_MODEL || null,
+    mode: activeScout.provider === 'claude' ? 'scout' : 'readonly',
+    outputFormat: activeScout.provider === 'claude' ? 'json' : null,
   });
+
+  if (run.isQuotaError && activeScout.provider === 'agy' && isClaudeSwapEnabled()) {
+    activeScout = {
+      provider: 'claude',
+      model: process.env.AUTO_CLAUDE_SCOUT_MODEL || 'opus',
+      effort: process.env.AUTO_CLAUDE_SCOUT_EFFORT || 'medium',
+    };
+    console.log(
+      `[scout] Cota do AGY atingida; ativando fallback Claude Code (${activeScout.model}/${activeScout.effort}).`
+    );
+    run = runAgentPrompt({
+      provider: activeScout.provider,
+      model: activeScout.model,
+      effort: activeScout.effort,
+      prompt: scoutPrompt,
+      cwd: REPO_ROOT,
+      mode: 'scout',
+      outputFormat: 'json',
+    });
+  }
 
   if (run.isQuotaError) {
     console.log('[scout] Cota esgotada durante pesquisa. Nada foi alterado.');
     process.exit(0);
   }
   if (!run.ok) {
-    console.error(`[scout] Falha ao executar agy (exit ${run.exitCode}): ${run.stderr}`);
+    console.error(`[scout] Falha ao executar ${activeScout.provider} (exit ${run.exitCode}): ${run.stderr}`);
     process.exit(1);
   }
 
@@ -140,8 +170,10 @@ async function runScout() {
   execFileSync('git', ['add', 'PROPOSALS.md'], { cwd: REPO_ROOT, stdio: 'pipe' });
   execFileSync('git', ['commit', '-m', 'chore(scout): add new proposals for triage'], { cwd: REPO_ROOT, stdio: 'pipe' });
 
+  const viaSuffix =
+    activeScout.provider === 'claude' ? ` (via Claude Code \`${activeScout.model}/${activeScout.effort}\`)` : '';
   const lines = [
-    '**Busão RMR — Novas propostas do Scout**',
+    `**Busão RMR — Novas propostas do Scout**${viaSuffix}`,
     '',
     added.map((item) => `• **${item.id}**\n${item.body}`).join('\n\n'),
     '',

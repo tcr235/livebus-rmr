@@ -56,6 +56,7 @@ export function checkQuota(options = {}) {
       groups: null,
       builder: null,
       reviewer: null,
+      scout: null,
       raw: quotaRun,
       probe,
     };
@@ -74,6 +75,7 @@ export function checkQuota(options = {}) {
       groups: null,
       builder: null,
       reviewer: null,
+      scout: null,
       raw: quotaRun,
       probe,
     };
@@ -89,8 +91,13 @@ export function checkQuota(options = {}) {
     claudeSwapEnabled: options.claudeSwapEnabled ?? isClaudeSwapEnabled(),
     builderModel: process.env.AUTO_BUILDER_MODEL || null,
     reviewerModel: process.env.AUTO_REVIEWER_MODEL || null,
+    scoutModel: process.env.AUTO_SCOUT_MODEL || process.env.AUTO_REVIEWER_MODEL || null,
     claudeBuilderModel: process.env.AUTO_CLAUDE_BUILDER_MODEL || 'sonnet',
     claudeBuilderEffort: process.env.AUTO_CLAUDE_BUILDER_EFFORT || 'medium',
+    claudeReviewerModel: process.env.AUTO_CLAUDE_REVIEWER_MODEL || 'opus',
+    claudeReviewerEffort: process.env.AUTO_CLAUDE_REVIEWER_EFFORT || 'medium',
+    claudeScoutModel: process.env.AUTO_CLAUDE_SCOUT_MODEL || 'opus',
+    claudeScoutEffort: process.env.AUTO_CLAUDE_SCOUT_EFFORT || 'medium',
     swapReviewerModel: process.env.AUTO_FALLBACK_REVIEWER_MODEL || 'gemini-4-neon-medium',
   });
 
@@ -150,6 +157,7 @@ function runCli() {
           groups: result.groups ?? null,
           builder: result.builder ?? null,
           reviewer: result.reviewer ?? null,
+          scout: result.scout ?? null,
           format: result.parsed?.format ?? null,
           buckets: result.parsed?.buckets ?? [],
         },

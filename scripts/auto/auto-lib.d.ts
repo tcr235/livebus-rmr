@@ -63,14 +63,15 @@ export interface AgentRoleTarget {
 
 export interface LoopExecutionPlan {
   ok: boolean;
-  status: 'ok' | 'swap' | 'low_quota' | 'error';
+  status: 'ok' | 'swap' | 'claude_full' | 'low_quota' | 'error';
   exitCode: 0 | 1 | 2;
-  mode: 'normal' | 'swap' | 'blocked';
+  mode: 'normal' | 'swap' | 'claude_full' | 'blocked';
   swapReason: string | null;
   reason: string;
   groups: GroupQuotaSummary;
   builder: AgentRoleTarget | null;
   reviewer: AgentRoleTarget | null;
+  scout: AgentRoleTarget | null;
 }
 
 export interface ReviewerDecision {
@@ -209,8 +210,13 @@ export function resolveLoopExecutionPlan(
     claudeSwapEnabled?: boolean;
     builderModel?: string | null;
     reviewerModel?: string | null;
+    scoutModel?: string | null;
     claudeBuilderModel?: string;
     claudeBuilderEffort?: string;
+    claudeReviewerModel?: string;
+    claudeReviewerEffort?: string;
+    claudeScoutModel?: string;
+    claudeScoutEffort?: string;
     swapReviewerModel?: string;
   }
 ): LoopExecutionPlan;

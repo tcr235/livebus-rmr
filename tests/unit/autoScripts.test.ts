@@ -888,51 +888,90 @@ Flags:
         claudeSwapEnabled: true,
         builderModel: 'gemini-pro-orchestrator-neon',
         reviewerModel: 'claude-opus-5-5-medium',
+        scoutModel: 'gemini-4-neon-high',
       });
       expect(plan.ok).toBe(true);
       expect(plan.mode).toBe('normal');
       expect(plan.builder).toEqual({ provider: 'agy', model: 'gemini-pro-orchestrator-neon', effort: null });
       expect(plan.reviewer).toEqual({ provider: 'agy', model: 'claude-opus-5-5-medium', effort: null });
+      expect(plan.scout).toEqual({ provider: 'agy', model: 'gemini-4-neon-high', effort: null });
     });
 
-    it('ativa modo Swap (Claude Code -> Gemini) quando Claude AGY ou Gemini Builder caem abaixo da reserva', () => {
+    it('ativa modo Swap (Claude Code -> Gemini) mantendo Scout no AGY enquanto Gemini tiver reserva', () => {
       const claudeLow = resolveLoopExecutionPlan(makeParsed(50, 40, 10, 18), {
         claudeSwapEnabled: true,
+        scoutModel: 'gemini-4-neon-high',
         claudeBuilderModel: 'sonnet',
         claudeBuilderEffort: 'medium',
+        claudeScoutModel: 'opus',
+        claudeScoutEffort: 'medium',
         swapReviewerModel: 'gemini-4-neon-medium',
       });
       expect(claudeLow.ok).toBe(true);
       expect(claudeLow.mode).toBe('swap');
       expect(claudeLow.builder).toEqual({ provider: 'claude', model: 'sonnet', effort: 'medium' });
       expect(claudeLow.reviewer).toEqual({ provider: 'agy', model: 'gemini-4-neon-medium', effort: null });
+      expect(claudeLow.scout).toEqual({ provider: 'agy', model: 'gemini-4-neon-high', effort: null });
 
       const geminiLow = resolveLoopExecutionPlan(makeParsed(12, 40, 80, 60), {
         claudeSwapEnabled: true,
         minSessionPct: 15,
         minReviewSessionPct: 5,
+        claudeScoutModel: 'opus',
+        claudeScoutEffort: 'medium',
         swapReviewerModel: 'gemini-4-neon-medium',
       });
       expect(geminiLow.ok).toBe(true);
       expect(geminiLow.mode).toBe('swap');
       expect(geminiLow.swapReason).toContain('Gemini abaixo da reserva');
+      expect(geminiLow.scout).toEqual({ provider: 'claude', model: 'opus', effort: 'medium' });
     });
 
-    it('bloqueia quando Swap está desativado ou quando Gemini cai abaixo da reserva de review', () => {
+    it('ativa Nível 3 (claude_full) quando Gemini cai abaixo da reserva de review e volta ao normal após reset', () => {
+      const fullClaude = resolveLoopExecutionPlan(makeParsed(3, 40, 10, 18), {
+        claudeSwapEnabled: true,
+        minReviewSessionPct: 5,
+        claudeBuilderModel: 'sonnet',
+        claudeBuilderEffort: 'medium',
+        claudeReviewerModel: 'opus',
+        claudeReviewerEffort: 'medium',
+        claudeScoutModel: 'opus',
+        claudeScoutEffort: 'medium',
+      });
+      expect(fullClaude.ok).toBe(true);
+      expect(fullClaude.mode).toBe('claude_full');
+      expect(fullClaude.builder).toEqual({ provider: 'claude', model: 'sonnet', effort: 'medium' });
+      expect(fullClaude.reviewer).toEqual({ provider: 'claude', model: 'opus', effort: 'medium' });
+      expect(fullClaude.scout).toEqual({ provider: 'claude', model: 'opus', effort: 'medium' });
+
+      // Após reset das cotas no Antigravity, volta automaticamente ao modo normal
+      const recovered = resolveLoopExecutionPlan(makeParsed(95, 90, 100, 85), {
+        claudeSwapEnabled: true,
+        builderModel: 'gemini-pro-orchestrator-neon',
+        reviewerModel: 'claude-opus-5-5-medium',
+        scoutModel: 'gemini-4-neon-high',
+      });
+      expect(recovered.mode).toBe('normal');
+      expect(recovered.builder?.provider).toBe('agy');
+      expect(recovered.reviewer?.provider).toBe('agy');
+      expect(recovered.scout?.provider).toBe('agy');
+    });
+
+    it('bloqueia quando Swap está desativado e alguma cota cai abaixo da reserva', () => {
       const swapOff = resolveLoopExecutionPlan(makeParsed(50, 40, 10, 18), {
         claudeSwapEnabled: false,
       });
       expect(swapOff.ok).toBe(false);
       expect(swapOff.exitCode).toBe(2);
       expect(swapOff.mode).toBe('blocked');
+      expect(swapOff.scout).toEqual({ provider: 'agy', model: null, effort: null });
 
-      const geminiTooLow = resolveLoopExecutionPlan(makeParsed(3, 40, 10, 18), {
-        claudeSwapEnabled: true,
-        minReviewSessionPct: 5,
+      const bothOff = resolveLoopExecutionPlan(makeParsed(3, 40, 10, 18), {
+        claudeSwapEnabled: false,
       });
-      expect(geminiTooLow.ok).toBe(false);
-      expect(geminiTooLow.exitCode).toBe(2);
-      expect(geminiTooLow.reason).toContain('reserva mínima para review');
+      expect(bothOff.ok).toBe(false);
+      expect(bothOff.exitCode).toBe(2);
+      expect(bothOff.scout).toBeNull();
     });
   });
 });
