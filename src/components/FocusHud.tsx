@@ -3,9 +3,16 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Bell, Bus, MapPin, PictureInPicture2, Radio, X } from 'lucide-react-native';
 
 import type { AlightMonitorProgress } from '@/domain/alightAlert/types';
+import {
+  buildDistanceSpokenLabel,
+  buildFocusSpokenLabel,
+  spokenSourceLabel,
+  toSpokenSource,
+} from '@/domain/accessibility/spokenLabels';
 import { computeApproachProgress } from '@/domain/tracking/computeApproachProgress';
 import type { FocusSelection, TrackedBus } from '@/domain/models/transit';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { useFontScale } from '@/theme/useFontScale';
 import { useTheme } from '@/theme/useTheme';
 
 import { AlightAlertStatusCard } from './AlightAlertStatusCard';
@@ -63,6 +70,8 @@ export function FocusHud({
   onExit,
 }: FocusHudProps) {
   const theme = useTheme();
+  const font = useFontScale();
+  const fs = { maxFontSizeMultiplier: font.maxFontSizeMultiplier };
   const primaryBus = trackedBuses[0] ?? null;
 
   const progress = useMemo(() => {
@@ -114,6 +123,7 @@ export function FocusHud({
         },
         topRow: {
           flexDirection: 'row',
+          flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: spacing.sm,
@@ -123,6 +133,7 @@ export function FocusHud({
           alignItems: 'center',
           gap: spacing.sm,
           flex: 1,
+          minWidth: 160,
         },
         lineBadge: {
           paddingHorizontal: spacing.md,
@@ -152,7 +163,7 @@ export function FocusHud({
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'center',
-          minHeight: touchTargetMin - 6,
+          minHeight: font.minHeight(touchTargetMin - 6),
           paddingHorizontal: spacing.md,
           borderRadius: radii.pill,
           backgroundColor: theme.surface.subtle,
@@ -167,6 +178,7 @@ export function FocusHud({
         },
         metricsRow: {
           flexDirection: 'row',
+          flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: spacing.sm,
@@ -252,7 +264,7 @@ export function FocusHud({
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'center',
-          minHeight: touchTargetMin - 6,
+          minHeight: font.minHeight(touchTargetMin - 6),
           paddingHorizontal: spacing.md,
           borderRadius: radii.pill,
           borderWidth: 1,
@@ -266,41 +278,70 @@ export function FocusHud({
           color: theme.accent.primary,
         },
       }),
-    [bottomInset, keepWidgetOnExit, progress?.isArriving, progressRatio, theme, trafficBg, trafficColor]
+    [bottomInset, font, keepWidgetOnExit, progress?.isArriving, progressRatio, theme, trafficBg, trafficColor]
   );
 
   if (!selection) {
     return null;
   }
 
+  const spokenSource = toSpokenSource(primaryBus?.source ?? 'estimated_schedule');
+  const spokenSummary = buildFocusSpokenLabel({
+    routeShortName: selection.routeShortName,
+    stopName: selection.stop.stopName,
+    etaSeconds: primaryBus ? primaryBus.etaSeconds : null,
+    source: spokenSource,
+    awaitingDeparture: primaryBus?.status === 'awaiting_departure',
+  });
+  const spokenDistance = primaryBus
+    ? `${buildDistanceSpokenLabel(primaryBus.distanceToTargetMeters)} na rota`
+    : 'aguardando operação';
+
   return (
-    <View style={styles.container} testID="focus-hud">
+    <View
+      style={styles.container}
+      testID="focus-hud"
+      accessibilityRole="summary"
+      accessibilityLabel={spokenSummary}
+    >
       <View style={styles.topRow}>
         <View style={styles.lineGroup}>
           <View style={styles.lineBadge} testID="focus-hud-line-badge">
-            <Text style={styles.lineBadgeText}>{selection.routeShortName}</Text>
+            <Text {...fs} style={styles.lineBadgeText}>{selection.routeShortName}</Text>
           </View>
           <View style={styles.routeInfo}>
-            <Text style={styles.headsign} numberOfLines={1}>
+            <Text {...fs} style={styles.headsign} numberOfLines={font.lines(1)}>
               Sentido {selection.tripHeadsign}
             </Text>
-            <Text style={styles.stopName} numberOfLines={1}>
+            <Text {...fs} style={styles.stopName} numberOfLines={font.lines(1)}>
               Até {selection.stop.stopName}
             </Text>
           </View>
         </View>
 
-        <Pressable testID="focus-exit-button" style={styles.exitBtn} onPress={onExit}>
+        <Pressable
+          testID="focus-exit-button"
+          style={styles.exitBtn}
+          onPress={onExit}
+          accessibilityRole="button"
+          accessibilityLabel="Sair do Modo Foco"
+          accessibilityHint="Para de acompanhar este ônibus e remove-o do mapa"
+        >
           <X size={16} color={theme.surface.textPrimary} />
-          <Text style={styles.exitText}>Sair</Text>
+          <Text {...fs} style={styles.exitText}>Sair</Text>
         </Pressable>
       </View>
 
-      <View style={styles.metricsRow}>
-        <Text testID="focus-hud-eta" style={styles.etaText}>
+      <View
+        style={styles.metricsRow}
+        accessible
+        accessibilityRole="text"
+        accessibilityLabel={`${spokenSummary}. ${spokenDistance}`}
+      >
+        <Text {...fs} testID="focus-hud-eta" style={styles.etaText}>
           {primaryBus ? formatEta(primaryBus.etaSeconds, primaryBus.status) : 'Sem veículo ativo'}
         </Text>
-        <Text testID="focus-hud-distance" style={styles.distanceText}>
+        <Text {...fs} testID="focus-hud-distance" style={styles.distanceText}>
           {primaryBus
             ? `${formatDistance(primaryBus.distanceToTargetMeters)} na rota${trackedBuses.length > 1 ? ` · ${trackedBuses.length} ônibus` : ''}`
             : 'Aguardando operação'}
@@ -318,19 +359,24 @@ export function FocusHud({
       ) : null}
 
       <View style={styles.badgesRow}>
-        <View style={styles.sourceBadge} testID="focus-hud-source-badge">
+        <View
+          style={styles.sourceBadge}
+          testID="focus-hud-source-badge"
+          accessible
+          accessibilityLabel={`Fonte: ${spokenSourceLabel(spokenSource)}`}
+        >
           <Radio
             size={13}
             color={primaryBus?.source === 'realtime' ? theme.traffic.fluid : theme.accent.primary}
           />
-          <Text style={styles.sourceText}>
+          <Text {...fs} style={styles.sourceText}>
             {primaryBus ? primaryBus.sourceLabel : 'Estimado · Tabela'}
           </Text>
         </View>
 
         {primaryBus ? (
           <View style={styles.trafficBadge} testID="focus-hud-traffic-badge">
-            <Text style={styles.trafficText}>{primaryBus.trafficLabel}</Text>
+            <Text {...fs} style={styles.trafficText}>{primaryBus.trafficLabel}</Text>
           </View>
         ) : null}
 
@@ -339,13 +385,15 @@ export function FocusHud({
             testID="focus-keep-widget-toggle"
             style={styles.widgetToggle}
             onPress={onToggleKeepWidgetOnExit}
-            accessibilityLabel="Alternar widget ao sair do aplicativo"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: keepWidgetOnExit }}
+            accessibilityLabel="Manter widget ao sair do aplicativo"
           >
             <PictureInPicture2
               size={13}
               color={keepWidgetOnExit ? theme.accent.primary : theme.surface.textSecondary}
             />
-            <Text style={styles.widgetToggleText}>
+            <Text {...fs} style={styles.widgetToggleText}>
               {keepWidgetOnExit ? 'Widget ativo ao sair' : 'Manter widget ao sair'}
             </Text>
           </Pressable>
@@ -370,7 +418,7 @@ export function FocusHud({
           accessibilityLabel="Ativar alerta de desembarque"
         >
           <Bell size={15} color={theme.accent.primary} />
-          <Text style={styles.alightBtnText}>Me avise para descer</Text>
+          <Text {...fs} style={styles.alightBtnText}>Me avise para descer</Text>
         </Pressable>
       ) : null}
     </View>

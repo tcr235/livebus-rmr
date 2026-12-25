@@ -166,7 +166,7 @@ function EditorForm({ onDelete, onDone, ...draftParams }: Omit<SavedPlaceEditorM
             autoCorrect={false}
           />
           {draft.suggestions.map((s, idx) => (
-            <Pressable
+            <Pressable accessibilityRole="button"
               key={s.id}
               testID={`saved-place-suggestion-${idx}`}
               style={styles.suggestion}

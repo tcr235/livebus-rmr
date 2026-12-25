@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SavedPlacesRepository } from '@/data/db/savedPlacesRepository';
 import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
 import type { WidgetDeepLinkTarget } from '@/domain/widget/types';
+import { useAccessibilityStore } from '@/store/accessibilityStore';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
@@ -14,6 +15,8 @@ import { useRoutePlannerStore } from '@/store/routePlannerStore';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
+import { A11yStopList } from './a11y/A11yStopList';
+import { useArrivalAnnouncer } from './a11y/useArrivalAnnouncer';
 import { LiveTrackingPipView } from './LiveTrackingPipView';
 import { triggerLightHaptic } from './mainMap/haptics';
 import { MainMapOverlays } from './mainMap/MainMapOverlays';
@@ -113,6 +116,14 @@ export function MainMapScreen(props: MainMapScreenProps) {
     locationWatchProvider: providers.locationWatchProvider,
     isFocusModeActive: focus.activeSelection !== null,
   });
+
+  useArrivalAnnouncer({
+    selection: focus.activeSelection,
+    trackedBuses: focus.trackedBuses,
+    alightProgress: alightAlert.isActive ? alightAlert.progress : null,
+  });
+  const isStopListOpen = useAccessibilityStore((s) => s.isStopListOpen);
+  const setStopListOpen = useAccessibilityStore((s) => s.setStopListOpen);
 
   const actions = useMainMapActions({
     transitRepo,
@@ -338,6 +349,17 @@ export function MainMapScreen(props: MainMapScreenProps) {
         actions={actions}
         onOpenWidgetConfig={onOpenWidgetConfig}
         onCenterGps={() => void bootstrap.handleCenterGps()}
+      />
+      <A11yStopList
+        visible={isStopListOpen}
+        stops={mapState.stops}
+        center={mapCenter}
+        topInset={insets.top}
+        onSelectStop={(stop) => {
+          setStopListOpen(false);
+          actions.handleSelectStop(stop);
+        }}
+        onClose={() => setStopListOpen(false)}
       />
       <SavedPlacesOverlays
         bottomInset={insets.bottom}

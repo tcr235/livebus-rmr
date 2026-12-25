@@ -452,7 +452,7 @@ export function RouteResultsSheet({
     const isHighlighted = hasCategories || Boolean(item.isMultimodalBike);
 
     return (
-      <Pressable
+      <Pressable accessibilityRole="button"
         key={item.id}
         testID={`itinerary-card-${cardIndex}`}
         style={[styles.card, hasCategories && styles.highlightedCard]}
@@ -557,12 +557,12 @@ export function RouteResultsSheet({
         ) : selectedItinerary ? (
           <View testID="itinerary-detail-view" style={{ gap: spacing.sm }}>
             <View style={styles.detailHeaderRow}>
-              <Pressable testID="itinerary-back-button" style={styles.backBtn} onPress={onBackToList}>
+              <Pressable accessibilityRole="button" testID="itinerary-back-button" style={styles.backBtn} onPress={onBackToList}>
                 <ArrowLeft size={16} color={theme.surface.textPrimary} />
                 <Text style={styles.backBtnText}>Opções</Text>
               </Pressable>
 
-              <Pressable
+              <Pressable accessibilityRole="button"
                 testID="itinerary-close-button"
                 style={styles.closeRouteBtn}
                 onPress={onCloseRoute}
@@ -600,7 +600,7 @@ export function RouteResultsSheet({
             ) : null}
 
             {firstBusLeg && onTrackItineraryBus ? (
-              <Pressable
+              <Pressable accessibilityRole="button"
                 testID="itinerary-track-bus-button"
                 style={styles.trackBusBtn}
                 onPress={() => onTrackItineraryBus(selectedItinerary)}
@@ -665,7 +665,7 @@ export function RouteResultsSheet({
                         {leg.stopCount === 1 ? 'parada' : 'paradas'})
                       </Text>
                       {onOpenLegAlightAlert ? (
-                        <Pressable
+                        <Pressable accessibilityRole="button"
                           testID={`itinerary-bus-leg-alight-button-${currentBusLegIdx}`}
                           style={styles.legAlightBtn}
                           onPress={() => onOpenLegAlightAlert(leg, selectedItinerary)}
@@ -690,7 +690,7 @@ export function RouteResultsSheet({
                   : `Nenhuma rota encontrada com até ${String(maxWalkKm).replace('.', ',')} km a pé.`)}
             </Text>
             {maxWalkKm !== null ? (
-              <Pressable
+              <Pressable accessibilityRole="button"
                 testID="planner-increase-walk-button"
                 style={styles.increaseBtn}
                 onPress={onIncreaseWalkLimit}
@@ -715,7 +715,7 @@ export function RouteResultsSheet({
               {filterOptions.map((opt) => {
                 const selected = activeFilter === opt.key;
                 return (
-                  <Pressable
+                  <Pressable accessibilityRole="button"
                     key={opt.key}
                     testID={`category-filter-${opt.key}`}
                     style={[styles.filterChip, selected && styles.filterChipActive]}

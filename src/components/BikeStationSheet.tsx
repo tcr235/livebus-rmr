@@ -171,7 +171,7 @@ export function BikeStationSheet({
             {distMeters !== null ? ` · ${formatWalkDistance(distMeters)} de você` : ''}
           </Text>
         </View>
-        <Pressable
+        <Pressable accessibilityRole="button"
           testID="bike-station-close-button"
           style={styles.closeBtn}
           onPress={onClose}
@@ -212,7 +212,7 @@ export function BikeStationSheet({
         </View>
       </View>
 
-      <Pressable
+      <Pressable accessibilityRole="button"
         testID="bike-station-route-button"
         style={styles.actionBtn}
         onPress={() => onPlanRouteToStation(station)}

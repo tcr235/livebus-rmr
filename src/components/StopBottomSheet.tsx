@@ -337,7 +337,7 @@ export function StopBottomSheet({
           </View>
 
           <View style={styles.headerActions}>
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="stop-favorite-button"
               style={styles.iconBtn}
               onPress={() => onToggleFavoriteStop(stop.stopId)}
@@ -350,7 +350,7 @@ export function StopBottomSheet({
               />
             </Pressable>
 
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="stop-sheet-close-button"
               style={styles.iconBtn}
               onPress={onClose}
@@ -381,7 +381,7 @@ export function StopBottomSheet({
           </Text>
 
           {activeRouteForSchedule ? (
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="full-schedule-toggle"
               style={styles.scheduleToggleBtn}
               onPress={onToggleFullSchedule}

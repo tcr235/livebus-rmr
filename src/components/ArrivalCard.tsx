@@ -4,6 +4,8 @@ import { Navigation, Star } from 'lucide-react-native';
 
 import type { Arrival } from '@/domain/models/transit';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { buildArrivalSpokenLabel } from '@/domain/accessibility/spokenLabels';
+import { useFontScale } from '@/theme/useFontScale';
 import { useTheme } from '@/theme/useTheme';
 
 interface ArrivalCardProps {
@@ -30,6 +32,14 @@ export function ArrivalCard({
   onTrackBus,
 }: ArrivalCardProps) {
   const theme = useTheme();
+  const font = useFontScale();
+  const fs = { maxFontSizeMultiplier: font.maxFontSizeMultiplier };
+  const spokenLabel = buildArrivalSpokenLabel({
+    routeShortName: arrival.routeShortName,
+    etaSeconds: arrival.etaSeconds,
+    source: 'estimated',
+    tripHeadsign: arrival.tripHeadsign,
+  });
   const isImminent = arrival.etaSeconds <= 180;
   const isBrt = arrival.routeLongName.toUpperCase().includes('BRT');
 
@@ -47,6 +57,7 @@ export function ArrivalCard({
         },
         topRow: {
           flexDirection: 'row',
+          flexWrap: 'wrap',
           alignItems: 'center',
           gap: spacing.md,
         },
@@ -67,6 +78,7 @@ export function ArrivalCard({
         },
         infoCol: {
           flex: 1,
+          minWidth: 120,
           gap: 2,
         },
         routeName: {
@@ -95,6 +107,7 @@ export function ArrivalCard({
         },
         actionsRow: {
           flexDirection: 'row',
+          flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: spacing.sm,
@@ -105,7 +118,7 @@ export function ArrivalCard({
         favBtn: {
           flexDirection: 'row',
           alignItems: 'center',
-          minHeight: touchTargetMin - 6,
+          minHeight: font.minHeight(touchTargetMin - 6),
           paddingHorizontal: spacing.sm,
           gap: spacing.xs,
         },
@@ -117,7 +130,7 @@ export function ArrivalCard({
         trackBtn: {
           flexDirection: 'row',
           alignItems: 'center',
-          minHeight: touchTargetMin - 6,
+          minHeight: font.minHeight(touchTargetMin - 6),
           paddingHorizontal: spacing.md,
           borderRadius: radii.pill,
           backgroundColor: theme.accent.primarySoft,
@@ -129,30 +142,35 @@ export function ArrivalCard({
           color: theme.accent.primary,
         },
       }),
-    [isBrt, isImminent, theme]
+    [font, isBrt, isImminent, theme]
   );
 
   return (
     <View style={styles.card} testID={`arrival-card-${arrival.routeShortName}${testIdSuffix}`}>
-      <View style={styles.topRow}>
+      <View
+        style={styles.topRow}
+        accessible
+        accessibilityRole="text"
+        accessibilityLabel={spokenLabel}
+      >
         <View style={styles.lineBadge}>
-          <Text style={styles.lineBadgeText}>{arrival.routeShortName}</Text>
+          <Text {...fs} style={styles.lineBadgeText}>{arrival.routeShortName}</Text>
         </View>
 
         <View style={styles.infoCol}>
-          <Text style={styles.routeName} numberOfLines={1}>
+          <Text {...fs} style={styles.routeName} numberOfLines={font.lines(1)}>
             {arrival.routeLongName}
           </Text>
-          <Text style={styles.headsign} numberOfLines={1}>
+          <Text {...fs} style={styles.headsign} numberOfLines={font.lines(1)}>
             Sentido {arrival.tripHeadsign}
           </Text>
         </View>
 
         <View style={styles.etaCol}>
-          <Text style={styles.countdown}>
+          <Text {...fs} style={styles.countdown}>
             {arrival.etaSeconds < 60 ? 'agora' : `em ${formatCountdown(arrival.etaSeconds)}`}
           </Text>
-          <Text style={styles.scheduled}>{arrival.scheduledTime}</Text>
+          <Text {...fs} style={styles.scheduled}>{arrival.scheduledTime}</Text>
         </View>
       </View>
 
@@ -161,6 +179,8 @@ export function ArrivalCard({
           testID={`line-favorite-button-${arrival.routeShortName}${testIdSuffix}`}
           style={styles.favBtn}
           onPress={() => onToggleFavoriteRoute(arrival.routeId)}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: isFavoriteRoute }}
           accessibilityLabel={`Favoritar linha ${arrival.routeShortName}`}
         >
           <Star
@@ -168,7 +188,7 @@ export function ArrivalCard({
             color={isFavoriteRoute ? theme.favorite.active : theme.favorite.inactive}
             fill={isFavoriteRoute ? theme.favorite.active : 'transparent'}
           />
-          <Text style={styles.favLabel}>
+          <Text {...fs} style={styles.favLabel}>
             {isFavoriteRoute ? 'Linha favorita' : 'Favoritar linha'}
           </Text>
         </Pressable>
@@ -177,9 +197,12 @@ export function ArrivalCard({
           testID={`track-bus-button-${arrival.routeShortName}${testIdSuffix}`}
           style={styles.trackBtn}
           onPress={() => onTrackBus(arrival)}
+          accessibilityRole="button"
+          accessibilityLabel={`Acompanhar ônibus da linha ${arrival.routeShortName}`}
+          accessibilityHint="Ativa o Modo Foco com a posição estimada deste ônibus"
         >
           <Navigation size={16} color={theme.accent.primary} />
-          <Text style={styles.trackLabel}>Acompanhar ônibus</Text>
+          <Text {...fs} style={styles.trackLabel}>Acompanhar ônibus</Text>
         </Pressable>
       </View>
     </View>

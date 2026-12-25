@@ -120,7 +120,7 @@ export function RouteDirectionBanner({
         </Text>
       </View>
 
-      <Pressable
+      <Pressable accessibilityRole="button"
         testID="route-preview-close-button"
         style={styles.closeBtn}
         onPress={onClose}

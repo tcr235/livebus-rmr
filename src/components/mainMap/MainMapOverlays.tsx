@@ -4,6 +4,7 @@ import { Clock } from 'lucide-react-native';
 
 import type { FavoritesRepository } from '@/data/db/favoritesRepository';
 import type { Stop } from '@/domain/models/transit';
+import { useAccessibilityStore } from '@/store/accessibilityStore';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
@@ -83,6 +84,9 @@ export function MainMapOverlays({
   const { isVisible: isOnboardingVisible, currentStep: onboardingStep, nextStep, previousStep, completeOnboarding } =
     useOnboardingStore();
   const isPlannerOpen = useRoutePlannerStore((s) => s.isOpen);
+  const announceArrivals = useAccessibilityStore((s) => s.announceArrivals);
+  const setAnnounceArrivals = useAccessibilityStore((s) => s.setAnnounceArrivals);
+  const setStopListOpen = useAccessibilityStore((s) => s.setStopListOpen);
 
   const quickActionsBottomOffset = focus.activeSelection
     ? Math.max(bottomInset, spacing.md) + 168
@@ -234,6 +238,16 @@ export function MainMapOverlays({
         layers={layers}
         isScooterConfigured={isScooterConfigured}
         onToggleLayer={actions.handleToggleLayer}
+        announceArrivals={announceArrivals}
+        onToggleAnnounceArrivals={() => {
+          triggerLightHaptic();
+          void setAnnounceArrivals(!announceArrivals, favoritesRepo);
+        }}
+        onOpenAccessibleStopList={() => {
+          triggerLightHaptic();
+          setLayersPanelOpen(false);
+          setStopListOpen(true);
+        }}
         onClose={() => setLayersPanelOpen(false)}
       />
 

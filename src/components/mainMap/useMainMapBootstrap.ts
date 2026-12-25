@@ -15,6 +15,7 @@ import type { RouteEndpoint } from '@/domain/routing/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
+import { useAccessibilityStore } from '@/store/accessibilityStore';
 import { useOnboardingStore } from '@/store/onboardingStore';
 
 import { triggerLightHaptic } from './haptics';
@@ -51,6 +52,7 @@ export function useMainMapBootstrap({
   const refreshBikeStations = useMicromobilityStore((s) => s.refreshBikeStations);
   const refreshScooters = useMicromobilityStore((s) => s.refreshScooters);
   const loadOnboardingStatus = useOnboardingStore((s) => s.loadOnboardingStatus);
+  const loadAccessibilityPreferences = useAccessibilityStore((s) => s.loadAccessibilityPreferences);
 
   // Carrega paradas do SQLite, favoritos e camadas de micromobilidade na montagem
   useEffect(() => {
@@ -64,6 +66,7 @@ export function useMainMapBootstrap({
           loadFavorites(favoritesRepo),
           loadLayerPreferences(favoritesRepo),
           loadOnboardingStatus(favoritesRepo),
+          loadAccessibilityPreferences(favoritesRepo),
         ]);
         if (!active) return;
         if (widgetBridge) {
@@ -95,6 +98,7 @@ export function useMainMapBootstrap({
     bikePeProvider,
     favoritesRepo,
     loadFavorites,
+    loadAccessibilityPreferences,
     loadLayerPreferences,
     loadOnboardingStatus,
     loadStops,

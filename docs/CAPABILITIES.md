@@ -48,3 +48,4 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 - 2026-12-25: Planejador com "Sair agora/Sair às/Chegar até" e tipo de dia (Hoje/Dia útil/Sábado/Domingo), mais grade de horários por tipo de dia com selo "Último ônibus".
 - 2026-12-25: Widget de tela inicial Android com as próximas partidas das paradas e linhas favoritas (offline, WorkManager 15 min, selo Estimado · Tabela e deep link para a parada ou o Modo Foco)
 - 2026-12-25: Lugares salvos (Casa, Trabalho, Faculdade e outros até 5 endereços) no topo da busca, botão 'Me leve pra casa' com roteamento RAPTOR local e Android App Shortcuts via deep link.
+- 2026-12-25: Modo Acessível com TalkBack completo, escala de fonte até 200%, anúncios falados de chegada e lista alternativa de paradas

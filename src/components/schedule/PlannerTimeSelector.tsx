@@ -113,7 +113,7 @@ export function PlannerTimeSelector({
       {showTime ? (
         <>
           <View style={styles.stepperRow}>
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="planner-time-decrement"
               style={styles.stepBtn}
               onPress={() => onStepTime(-1)}
@@ -124,7 +124,7 @@ export function PlannerTimeSelector({
             <Text testID="planner-time-value" style={styles.timeText}>
               {formatSecondsToHHMM(timeSpec.secondsOfDay)}
             </Text>
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="planner-time-increment"
               style={styles.stepBtn}
               onPress={() => onStepTime(1)}

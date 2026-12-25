@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { Bike, Bus, Layers, Route, X, Zap } from 'lucide-react-native';
+import { Bike, Bus, Layers, ListOrdered, Route, Volume2, X, Zap } from 'lucide-react-native';
 
 import type { MapLayerVisibility } from '@/domain/models/micromobility';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
@@ -12,6 +12,10 @@ interface MapLayersPanelProps {
   layers: MapLayerVisibility;
   isScooterConfigured: boolean;
   onToggleLayer: (key: keyof MapLayerVisibility) => void;
+  /** Acessibilidade (opcional): anúncios falados de chegada e lista alternativa de paradas. */
+  announceArrivals?: boolean;
+  onToggleAnnounceArrivals?: () => void;
+  onOpenAccessibleStopList?: () => void;
   onClose: () => void;
 }
 
@@ -21,6 +25,9 @@ export function MapLayersPanel({
   layers,
   isScooterConfigured,
   onToggleLayer,
+  announceArrivals = false,
+  onToggleAnnounceArrivals,
+  onOpenAccessibleStopList,
   onClose,
 }: MapLayersPanelProps) {
   const theme = useTheme();
@@ -120,7 +127,7 @@ export function MapLayersPanel({
           <Layers size={18} color={theme.accent.primary} />
           <Text style={styles.title}>Camadas do mapa</Text>
         </View>
-        <Pressable
+        <Pressable accessibilityRole="button"
           testID="map-layers-close-button"
           style={styles.closeBtn}
           onPress={onClose}
@@ -132,6 +139,8 @@ export function MapLayersPanel({
 
       <Pressable
         testID="layer-toggle-stops"
+        accessibilityRole="switch"
+        accessibilityState={{ checked: layers.stops }}
         style={styles.row}
         onPress={() => onToggleLayer('stops')}
       >
@@ -153,6 +162,8 @@ export function MapLayersPanel({
 
       <Pressable
         testID="layer-toggle-bikeStations"
+        accessibilityRole="switch"
+        accessibilityState={{ checked: layers.bikeStations }}
         style={styles.row}
         onPress={() => onToggleLayer('bikeStations')}
       >
@@ -174,6 +185,8 @@ export function MapLayersPanel({
 
       <Pressable
         testID="layer-toggle-cyclingNetwork"
+        accessibilityRole="switch"
+        accessibilityState={{ checked: layers.cyclingNetwork }}
         style={styles.row}
         onPress={() => onToggleLayer('cyclingNetwork')}
       >
@@ -195,6 +208,8 @@ export function MapLayersPanel({
 
       <Pressable
         testID="layer-toggle-scooters"
+        accessibilityRole="switch"
+        accessibilityState={{ checked: layers.scooters }}
         style={[styles.row, !isScooterConfigured && styles.rowDisabled]}
         disabled={!isScooterConfigured}
         onPress={() => onToggleLayer('scooters')}
@@ -224,6 +239,56 @@ export function MapLayersPanel({
           trackColor={{ true: theme.micromobility.scooter, false: theme.surface.border }}
         />
       </Pressable>
+
+      {onToggleAnnounceArrivals ? (
+        <Pressable
+          testID="a11y-announce-toggle"
+          style={styles.row}
+          onPress={onToggleAnnounceArrivals}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: announceArrivals }}
+          accessibilityLabel="Anunciar chegadas"
+          accessibilityHint="Fala por voz a aproximação do ônibus e mudanças de tempo no Modo Foco e no alerta de desembarque"
+        >
+          <View style={styles.rowLeft}>
+            <View style={styles.iconBox}>
+              <Volume2 size={18} color={theme.accent.primary} />
+            </View>
+            <View style={styles.rowTextCol}>
+              <Text style={styles.rowLabel}>Anunciar chegadas</Text>
+              <Text style={styles.rowSub}>Voz (TalkBack) no Modo Foco e ao descer</Text>
+            </View>
+          </View>
+          <Switch
+            value={announceArrivals}
+            onValueChange={onToggleAnnounceArrivals}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            trackColor={{ true: theme.accent.primary, false: theme.surface.border }}
+          />
+        </Pressable>
+      ) : null}
+
+      {onOpenAccessibleStopList ? (
+        <Pressable
+          testID="a11y-stop-list-button"
+          style={styles.row}
+          onPress={onOpenAccessibleStopList}
+          accessibilityRole="button"
+          accessibilityLabel="Lista de paradas próximas"
+          accessibilityHint="Abre uma lista navegável das paradas perto do centro do mapa, alternativa ao mapa"
+        >
+          <View style={styles.rowLeft}>
+            <View style={styles.iconBox}>
+              <ListOrdered size={18} color={theme.accent.primary} />
+            </View>
+            <View style={styles.rowTextCol}>
+              <Text style={styles.rowLabel}>Lista de paradas</Text>
+              <Text style={styles.rowSub}>Alternativa acessível ao mapa</Text>
+            </View>
+          </View>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

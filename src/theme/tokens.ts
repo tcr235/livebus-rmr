@@ -239,6 +239,26 @@ export const typography = {
   },
 } as const;
 
+/** Teto de escala de fonte do Android suportado pelo layout (200%). */
+export const MAX_FONT_SCALE = 2;
+/** A partir deste fator, componentes passam a permitir quebra de linha em vez de truncar. */
+export const LARGE_FONT_SCALE_THRESHOLD = 1.3;
+
+export function clampFontScale(fontScale: number): number {
+  if (!Number.isFinite(fontScale) || fontScale < 1) return 1;
+  return Math.min(fontScale, MAX_FONT_SCALE);
+}
+
+/** Tamanho tipográfico efetivo (sp) para uma escala de fonte do sistema, limitado a 200%. */
+export function scaleFontSize(size: number, fontScale: number): number {
+  return Math.round(size * clampFontScale(fontScale));
+}
+
+/** Altura mínima que cresce com a fonte (chips/botões), sem nunca ser fixa. */
+export function scaleMinHeight(base: number, fontScale: number): number {
+  return Math.round(base * clampFontScale(fontScale));
+}
+
 export const spacing = {
   xs: 4,
   sm: 8,

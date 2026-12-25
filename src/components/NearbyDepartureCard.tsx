@@ -221,7 +221,7 @@ export function NearbyDepartureCard({
           <Text style={styles.headsign} numberOfLines={1}>
             Sentido {group.tripHeadsign}
           </Text>
-          <Pressable
+          <Pressable accessibilityRole="button"
             style={styles.stopMetaBtn}
             onPress={() => onSelectStop?.(primary.stop)}
             disabled={!onSelectStop}
@@ -253,7 +253,7 @@ export function NearbyDepartureCard({
         </View>
 
         <View style={styles.actionsRow}>
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID={`nearby-favorite-button-${group.routeShortName}${testIdSuffix}`}
             style={styles.favBtn}
             onPress={() => onToggleFavoriteRoute(group.routeId)}
@@ -270,7 +270,7 @@ export function NearbyDepartureCard({
             />
           </Pressable>
 
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID={`nearby-track-button-${group.routeShortName}${testIdSuffix}`}
             style={styles.trackBtn}
             onPress={() => onTrackGroup(group)}

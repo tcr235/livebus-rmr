@@ -4,6 +4,7 @@ import { Star } from 'lucide-react-native';
 
 import type { Route } from '@/domain/models/transit';
 import { radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { useFontScale } from '@/theme/useFontScale';
 import { useTheme } from '@/theme/useTheme';
 
 interface LineFilterChipsProps {
@@ -26,6 +27,7 @@ export function LineFilterChips({
   onChangeQuickFilterText,
 }: LineFilterChipsProps) {
   const theme = useTheme();
+  const font = useFontScale();
 
   const styles = useMemo(
     () =>
@@ -35,7 +37,7 @@ export function LineFilterChips({
           paddingBottom: spacing.sm,
         },
         quickInput: {
-          minHeight: 40,
+          minHeight: font.minHeight(40),
           backgroundColor: theme.surface.subtle,
           borderRadius: radii.md,
           borderWidth: 1,
@@ -46,6 +48,7 @@ export function LineFilterChips({
         },
         topRow: {
           flexDirection: 'row',
+          flexWrap: 'wrap',
           alignItems: 'center',
           gap: spacing.sm,
         },
@@ -58,7 +61,7 @@ export function LineFilterChips({
         chip: {
           flexDirection: 'row',
           alignItems: 'center',
-          minHeight: touchTargetMin - 8,
+          minHeight: font.minHeight(touchTargetMin - 8),
           paddingHorizontal: spacing.md,
           borderRadius: radii.pill,
           borderWidth: 1,
@@ -83,7 +86,7 @@ export function LineFilterChips({
           color: theme.accent.primaryText,
         },
       }),
-    [theme]
+    [font, theme]
   );
 
   return (
@@ -91,6 +94,10 @@ export function LineFilterChips({
       <View style={styles.topRow}>
         <Pressable
           testID="line-filter-favorites-toggle"
+          accessibilityRole="switch"
+          accessibilityState={{ checked: onlyFavorites }}
+          accessibilityLabel="Apenas favoritas"
+          accessibilityHint="Mostra somente as linhas favoritas desta parada"
           style={[styles.chip, onlyFavorites && styles.chipFavActive]}
           onPress={onToggleOnlyFavorites}
         >
@@ -99,12 +106,15 @@ export function LineFilterChips({
             color={onlyFavorites ? theme.surface.textPrimary : theme.favorite.active}
             fill={onlyFavorites ? theme.surface.textPrimary : 'transparent'}
           />
-          <Text style={styles.chipText}>Apenas favoritas</Text>
+          <Text maxFontSizeMultiplier={font.maxFontSizeMultiplier} style={styles.chipText}>Apenas favoritas</Text>
         </Pressable>
 
         {routes.length > 3 ? (
           <TextInput
             testID="line-quick-filter-input"
+            accessibilityLabel="Filtrar linha"
+            accessibilityHint="Digite o número da linha para filtrar os chips"
+            maxFontSizeMultiplier={font.maxFontSizeMultiplier}
             style={[styles.quickInput, { flex: 1 }]}
             value={quickFilterText}
             onChangeText={onChangeQuickFilterText}
@@ -122,6 +132,10 @@ export function LineFilterChips({
       >
         <Pressable
           testID="line-filter-chip-all"
+          accessibilityRole="button"
+          accessibilityState={{ selected: selectedRouteId === null && !onlyFavorites }}
+          accessibilityLabel="Todas as linhas"
+          accessibilityHint="Remove o filtro de linha"
           style={[styles.chip, selectedRouteId === null && !onlyFavorites && styles.chipActive]}
           onPress={() => onSelectRoute(null)}
         >
@@ -141,10 +155,14 @@ export function LineFilterChips({
             <Pressable
               key={route.routeId}
               testID={`line-filter-chip-${route.routeShortName}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={`Linha ${route.routeShortName}`}
+              accessibilityHint={active ? 'Toque para remover o filtro' : 'Toque para filtrar chegadas desta linha'}
               style={[styles.chip, active && styles.chipActive]}
               onPress={() => onSelectRoute(active ? null : route.routeId)}
             >
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>
+              <Text maxFontSizeMultiplier={font.maxFontSizeMultiplier} style={[styles.chipText, active && styles.chipTextActive]}>
                 {route.routeShortName}
               </Text>
             </Pressable>

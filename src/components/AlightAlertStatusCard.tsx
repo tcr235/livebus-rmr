@@ -224,7 +224,7 @@ export function AlightAlertStatusCard({
 
       <View style={styles.actionsRow}>
         {onChangeStop ? (
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="alight-alert-change-stop-button"
             style={styles.actionBtn}
             onPress={onChangeStop}
@@ -233,7 +233,7 @@ export function AlightAlertStatusCard({
             <Text style={styles.actionText}>Trocar</Text>
           </Pressable>
         ) : null}
-        <Pressable
+        <Pressable accessibilityRole="button"
           testID="alight-alert-cancel-button"
           style={[styles.actionBtn, styles.cancelBtn]}
           onPress={onCancel}

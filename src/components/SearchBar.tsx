@@ -5,6 +5,7 @@ import { ArrowLeft, Bus, CornerUpRight, MapPin, Search, X } from 'lucide-react-n
 import type { SearchResult } from '@/domain/models/transit';
 import type { SavedPlace, SavedPlaceKind } from '@/domain/savedPlaces/savedPlaces';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { useFontScale } from '@/theme/useFontScale';
 import { useTheme } from '@/theme/useTheme';
 
 import { SavedPlacesSection } from './SavedPlacesSection';
@@ -50,6 +51,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
   ref
 ) {
   const theme = useTheme();
+  const font = useFontScale();
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   useImperativeHandle(
@@ -131,7 +133,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'center',
-          minHeight: touchTargetMin,
+          minHeight: font.minHeight(touchTargetMin),
           paddingHorizontal: spacing.md,
           borderRadius: radii.pill,
           backgroundColor: theme.accent.primary,
@@ -201,7 +203,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
           color: theme.surface.textSecondary,
         },
       }),
-    [isOpen, theme, topInset]
+    [font, isOpen, theme, topInset]
   );
 
   return (
@@ -211,6 +213,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
           testID="search-backdrop"
           style={styles.backdrop}
           onPress={handleClose}
+          accessibilityRole="button"
           accessibilityLabel="Fechar painel de busca"
         />
       ) : null}
@@ -223,6 +226,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                 testID="search-back-button"
                 style={styles.backBtn}
                 onPress={handleClose}
+                accessibilityRole="button"
                 accessibilityLabel="Fechar busca"
               >
                 <ArrowLeft size={20} color={theme.surface.textPrimary} />
@@ -239,6 +243,9 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
               onChangeText={onChangeQuery}
               onFocus={onFocusInput}
               onSubmitEditing={() => Keyboard.dismiss()}
+              accessibilityLabel="Buscar parada, TI ou linha"
+              accessibilityHint="Digite o nome da parada, do terminal ou o número da linha"
+              maxFontSizeMultiplier={font.maxFontSizeMultiplier}
               placeholder="Buscar parada, TI ou linha"
               placeholderTextColor={theme.surface.textMuted}
               returnKeyType="search"
@@ -249,6 +256,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                 testID="search-clear-button"
                 onPress={() => onClear()}
                 style={styles.clearBtn}
+                accessibilityRole="button"
                 accessibilityLabel="Limpar busca"
               >
                 <X size={18} color={theme.surface.textSecondary} />
@@ -265,10 +273,11 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                 Keyboard.dismiss();
                 onOpenRoutePlanner();
               }}
+              accessibilityRole="button"
               accessibilityLabel="Abrir planejador de rotas"
             >
               <CornerUpRight size={18} color={theme.accent.primaryText} />
-              <Text style={styles.routesBtnText}>Rotas</Text>
+              <Text style={styles.routesBtnText} maxFontSizeMultiplier={font.maxFontSizeMultiplier}>Rotas</Text>
             </Pressable>
           ) : null}
         </View>
@@ -314,6 +323,9 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                     key={`stop-${item.stop.stopId}`}
                     testID={`search-result-${idx}`}
                     style={styles.resultRow}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${catLabel === 'TI' ? 'Terminal Integrado' : catLabel === 'BRT' ? 'Estação BRT' : 'Parada'} ${item.stop.stopName}`}
+                    accessibilityHint="Abre os horários desta parada"
                     onPress={() => {
                       inputRef.current?.blur();
                       Keyboard.dismiss();
@@ -322,10 +334,10 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                   >
                     <MapPin size={18} color={badgeFg} />
                     <View style={styles.resultTextCol}>
-                      <Text style={styles.resultTitle} numberOfLines={1}>
+                      <Text style={styles.resultTitle} maxFontSizeMultiplier={font.maxFontSizeMultiplier} numberOfLines={font.lines(1)}>
                         {item.stop.stopName}
                       </Text>
-                      <Text style={styles.resultSub} numberOfLines={1}>
+                      <Text style={styles.resultSub} numberOfLines={font.lines(1)}>
                         {item.stop.stopCode ? `Cód. ${item.stop.stopCode}` : 'Parada RMR'}
                       </Text>
                     </View>
@@ -345,6 +357,9 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                   key={`route-${item.route.routeId}-d${item.directionId}`}
                   testID={`search-result-${idx}`}
                   style={styles.resultRow}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Linha ${item.route.routeShortName}, ${item.route.routeLongName}, sentido ${item.directionLabel}`}
+                  accessibilityHint="Mostra o trajeto desta linha no mapa"
                   onPress={() => {
                     inputRef.current?.blur();
                     Keyboard.dismiss();
@@ -353,10 +368,10 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                 >
                   <Bus size={18} color={theme.accent.primary} />
                   <View style={styles.resultTextCol}>
-                    <Text style={styles.resultTitle} numberOfLines={1}>
+                    <Text style={styles.resultTitle} maxFontSizeMultiplier={font.maxFontSizeMultiplier} numberOfLines={font.lines(1)}>
                       {item.route.routeShortName} · {item.route.routeLongName}
                     </Text>
-                    <Text style={styles.resultSub} numberOfLines={1}>
+                    <Text style={styles.resultSub} numberOfLines={font.lines(1)}>
                       Sentido: {item.directionLabel}
                     </Text>
                   </View>
