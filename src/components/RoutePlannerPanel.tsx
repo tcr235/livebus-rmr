@@ -274,7 +274,7 @@ export function RoutePlannerPanel({
             <Navigation size={18} color={theme.accent.primary} />
             <Text style={styles.title}>Planejar rota</Text>
           </View>
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="planner-close-button"
             style={styles.closeBtn}
             onPress={() => {
@@ -304,7 +304,7 @@ export function RoutePlannerPanel({
             placeholder="Origem (rua com nº, parada ou TI)"
             placeholderTextColor={theme.surface.textMuted}
           />
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="planner-use-gps-button"
             style={styles.rowActionBtn}
             hitSlop={6}
@@ -317,7 +317,7 @@ export function RoutePlannerPanel({
           >
             <Crosshair size={16} color={theme.accent.primary} />
           </Pressable>
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="planner-pick-origin-map-button"
             style={styles.rowActionBtn}
             hitSlop={6}
@@ -350,7 +350,7 @@ export function RoutePlannerPanel({
             placeholderTextColor={theme.surface.textMuted}
             returnKeyType="search"
           />
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="planner-pick-destination-map-button"
             style={styles.rowActionBtn}
             hitSlop={6}
@@ -380,7 +380,7 @@ export function RoutePlannerPanel({
             </View>
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsScroll}>
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="max-walk-chip-none"
               style={[styles.chip, maxWalkKm === null && styles.chipActive]}
               onPress={() => onSelectMaxWalkKm(null)}
@@ -392,7 +392,7 @@ export function RoutePlannerPanel({
             {WALK_DISTANCE_OPTIONS_KM.map((km) => {
               const selected = maxWalkKm === km;
               return (
-                <Pressable
+                <Pressable accessibilityRole="button"
                   key={km}
                   testID={`max-walk-chip-${km}`}
                   style={[styles.chip, selected && styles.chipActive]}
@@ -406,7 +406,7 @@ export function RoutePlannerPanel({
             })}
           </ScrollView>
 
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="planner-single-fare-toggle"
             style={styles.fareToggle}
             onPress={onToggleOnlySingleFare}
@@ -426,7 +426,7 @@ export function RoutePlannerPanel({
           testID="planner-suggestions-list"
           keyboardShouldPersistTaps="handled"
         >
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="planner-pick-from-map-option"
             style={styles.mapOptionRow}
             onPress={() => {
@@ -449,7 +449,7 @@ export function RoutePlannerPanel({
           </Pressable>
 
           {suggestions.map((place, idx) => (
-            <Pressable
+            <Pressable accessibilityRole="button"
               key={place.id}
               testID={`planner-suggestion-${idx}`}
               style={styles.suggestionRow}

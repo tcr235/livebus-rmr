@@ -118,7 +118,7 @@ export function FavoritesPanel({
           <Star size={18} color={theme.favorite.active} fill={theme.favorite.active} />
           <Text style={styles.title}>Favoritos</Text>
         </View>
-        <Pressable
+        <Pressable accessibilityRole="button"
           testID="favorites-panel-close"
           style={styles.closeBtn}
           onPress={onClose}
@@ -135,7 +135,7 @@ export function FavoritesPanel({
           </Text>
         ) : (
           favoriteStops.map((stop) => (
-            <Pressable
+            <Pressable accessibilityRole="button"
               key={stop.stopId}
               testID={`favorite-stop-item-${stop.stopId}`}
               style={styles.stopRow}

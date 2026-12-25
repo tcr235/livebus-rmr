@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SavedPlacesRepository } from '@/data/db/savedPlacesRepository';
 import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
 import type { WidgetDeepLinkTarget } from '@/domain/widget/types';
+import { useAccessibilityStore } from '@/store/accessibilityStore';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
@@ -14,17 +15,21 @@ import { useRoutePlannerStore } from '@/store/routePlannerStore';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
+import { A11yStopList } from './a11y/A11yStopList';
+import { useArrivalAnnouncer } from './a11y/useArrivalAnnouncer';
 import { LiveTrackingPipView } from './LiveTrackingPipView';
 import { triggerLightHaptic } from './mainMap/haptics';
 import { MainMapOverlays } from './mainMap/MainMapOverlays';
 import { SavedPlacesOverlays } from './mainMap/SavedPlacesOverlays';
 import { useAlightAlert } from './mainMap/useAlightAlert';
 import { useAndroidBackNavigation } from './mainMap/useAndroidBackNavigation';
+import { useLineDetails } from './mainMap/useLineDetails';
 import { useLiveFocusTracking } from './mainMap/useLiveFocusTracking';
 import { useMainMapActions } from './mainMap/useMainMapActions';
 import { useMainMapBootstrap } from './mainMap/useMainMapBootstrap';
 import { useMainMapProviders, type MainMapProviderProps } from './mainMap/useMainMapProviders';
 import { useNearbyDeparturesState } from './mainMap/useNearbyDeparturesState';
+import { usePassThroughFilter } from './mainMap/usePassThroughFilter';
 import { useSavedPlaces } from './mainMap/useSavedPlaces';
 import { useStopSheetState } from './mainMap/useStopSheetState';
 import { useWidgetDeepLink } from './mainMap/useWidgetDeepLink';
@@ -88,6 +93,14 @@ export function MainMapScreen(props: MainMapScreenProps) {
     nowProvider,
   });
 
+  const passThrough = usePassThroughFilter({
+    transitRepo,
+    selectedStop: mapState.selectedStop,
+    nowProvider,
+  });
+
+  const lineDetails = useLineDetails({ transitRepo, nowProvider });
+
   const nearby = useNearbyDeparturesState({
     transitRepo,
     userLocation: mapState.userLocation,
@@ -113,6 +126,14 @@ export function MainMapScreen(props: MainMapScreenProps) {
     locationWatchProvider: providers.locationWatchProvider,
     isFocusModeActive: focus.activeSelection !== null,
   });
+
+  useArrivalAnnouncer({
+    selection: focus.activeSelection,
+    trackedBuses: focus.trackedBuses,
+    alightProgress: alightAlert.isActive ? alightAlert.progress : null,
+  });
+  const isStopListOpen = useAccessibilityStore((s) => s.isStopListOpen);
+  const setStopListOpen = useAccessibilityStore((s) => s.setStopListOpen);
 
   const actions = useMainMapActions({
     transitRepo,
@@ -155,6 +176,12 @@ export function MainMapScreen(props: MainMapScreenProps) {
     prepareForPlanner,
   });
 
+  const goToSavedKind = savedPlaces.goToKind;
+  const handleGoToSavedPlace = useCallback(
+    (kind: 'home' | 'work') => void goToSavedKind(kind),
+    [goToSavedKind]
+  );
+
   useWidgetDeepLink({
     isDbReady: mapState.isDbReady,
     deepLinkTarget,
@@ -166,7 +193,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
     closeCompetingOverlays: closeCompetingOverlaysForDeepLink,
     trackArrivalAtStop: focus.handleTrackArrivalAtStop,
     onOpenWidgetConfig,
-    onGoToSavedPlace: (kind) => void savedPlaces.goToKind(kind),
+    onGoToSavedPlace: handleGoToSavedPlace,
     onDeepLinkHandled,
   });
 
@@ -177,6 +204,8 @@ export function MainMapScreen(props: MainMapScreenProps) {
     previousOnboardingStep: onboarding.previousStep,
     completeOnboarding: onboarding.completeOnboarding,
     favoritesRepo,
+    isLineDetailsOpen: lineDetails.isOpen,
+    closeLineDetails: lineDetails.close,
     isAboutOpen,
     setAboutOpen,
     isAlightPickerOpen: alightAlert.isPickerOpen,
@@ -291,6 +320,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
           onCloseSearch={actions.handleCloseSearch}
           onSelectResult={(res) => void actions.handleSelectSearchResult(res)}
           onOpenRoutePlanner={actions.handleOpenRoutePlanner}
+          onOpenLineDetails={(route, directionId) => lineDetails.open(route, directionId)}
           savedPlaces={savedPlaces.isEnabled ? savedPlaces.places : undefined}
           onSelectSavedPlace={(place) => void savedPlaces.goToPlace(place)}
           onEditSavedPlace={savedPlaces.openEditorForEdit}
@@ -326,12 +356,25 @@ export function MainMapScreen(props: MainMapScreenProps) {
         setAboutOpen={setAboutOpen}
         favoriteStopsList={bootstrap.favoriteStopsList}
         sheet={sheet}
+        passThrough={passThrough}
+        lineDetails={lineDetails}
         focus={focus}
         alightAlert={alightAlert}
         nearby={nearby}
         actions={actions}
         onOpenWidgetConfig={onOpenWidgetConfig}
         onCenterGps={() => void bootstrap.handleCenterGps()}
+      />
+      <A11yStopList
+        visible={isStopListOpen}
+        stops={mapState.stops}
+        center={mapCenter}
+        topInset={insets.top}
+        onSelectStop={(stop) => {
+          setStopListOpen(false);
+          actions.handleSelectStop(stop);
+        }}
+        onClose={() => setStopListOpen(false)}
       />
       <SavedPlacesOverlays
         bottomInset={insets.bottom}

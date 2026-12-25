@@ -230,7 +230,7 @@ export function AlightStopPickerModal({
             </View>
           </View>
 
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="alight-picker-close-button"
             style={styles.closeBtn}
             onPress={onClose}
@@ -307,7 +307,7 @@ export function AlightStopPickerModal({
         </ScrollView>
 
         <View style={styles.footer}>
-          <Pressable
+          <Pressable accessibilityRole="button"
             testID="alight-picker-confirm-button"
             disabled={!selectedTargetStop || isLoading}
             style={[
@@ -325,7 +325,7 @@ export function AlightStopPickerModal({
           </Pressable>
 
           {isAlertActive && onCancelActive ? (
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="alight-picker-cancel-active-button"
               style={styles.cancelActiveBtn}
               onPress={onCancelActive}

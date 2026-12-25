@@ -68,7 +68,7 @@ export function QuickActions({
   return (
     <View style={styles.container}>
       {onOpenLayers ? (
-        <Pressable
+        <Pressable accessibilityRole="button"
           testID="map-layers-button"
           style={[styles.fab, hasExtraLayersActive && styles.fabActive]}
           onPress={onOpenLayers}
@@ -94,7 +94,7 @@ export function QuickActions({
         </Pressable>
       ) : null}
 
-      <Pressable
+      <Pressable accessibilityRole="button"
         testID="quick-favorites-button"
         style={styles.fab}
         onPress={onOpenFavorites}
@@ -107,7 +107,7 @@ export function QuickActions({
         />
       </Pressable>
 
-      <Pressable
+      <Pressable accessibilityRole="button"
         testID="quick-gps-button"
         style={styles.fab}
         onPress={onCenterGps}

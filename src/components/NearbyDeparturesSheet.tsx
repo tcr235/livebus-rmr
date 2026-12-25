@@ -215,7 +215,7 @@ export function NearbyDeparturesSheet({
           </View>
 
           <View style={styles.headerActions}>
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="nearby-refresh-button"
               style={styles.iconBtn}
               onPress={onRefresh}
@@ -224,7 +224,7 @@ export function NearbyDeparturesSheet({
               <RefreshCw size={18} color={theme.surface.textPrimary} />
             </Pressable>
 
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="nearby-sheet-close-button"
               style={styles.iconBtn}
               onPress={onClose}
@@ -297,7 +297,7 @@ export function NearbyDeparturesSheet({
           <View style={styles.centeredBox} testID="nearby-error-state">
             <Text style={styles.emptyTitle}>Não foi possível carregar</Text>
             <Text style={styles.emptyText}>{error}</Text>
-            <Pressable style={styles.actionBtn} onPress={onRefresh}>
+            <Pressable accessibilityRole="button" style={styles.actionBtn} onPress={onRefresh}>
               <Text style={styles.actionBtnText}>Tentar novamente</Text>
             </Pressable>
           </View>
@@ -314,7 +314,7 @@ export function NearbyDeparturesSheet({
                 : 'As paradas próximas não têm viagens programadas para este horário.'}
             </Text>
             {nearbyStopCount === 0 && radiusMeters < 800 ? (
-              <Pressable
+              <Pressable accessibilityRole="button"
                 testID="nearby-expand-radius-button"
                 style={styles.actionBtn}
                 onPress={() => onChangeRadius(800)}

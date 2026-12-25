@@ -251,7 +251,7 @@ export function MapPinPickerOverlay({
           </View>
 
           {field === 'origin' && onUseCurrentLocation ? (
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="map-pin-use-gps-button"
               style={styles.gpsQuickBtn}
               onPress={onUseCurrentLocation}
@@ -262,7 +262,7 @@ export function MapPinPickerOverlay({
           ) : null}
 
           <View style={styles.actionsRow}>
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="map-pin-cancel-button"
               style={styles.cancelBtn}
               onPress={onCancel}
@@ -271,7 +271,7 @@ export function MapPinPickerOverlay({
               <Text style={styles.cancelText}>Cancelar</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable accessibilityRole="button"
               testID="map-pin-confirm-button"
               style={styles.confirmBtn}
               onPress={onConfirm}
