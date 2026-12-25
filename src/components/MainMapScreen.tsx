@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
+import type { WidgetDeepLinkTarget } from '@/domain/widget/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
@@ -22,6 +23,7 @@ import { useMainMapBootstrap } from './mainMap/useMainMapBootstrap';
 import { useMainMapProviders, type MainMapProviderProps } from './mainMap/useMainMapProviders';
 import { useNearbyDeparturesState } from './mainMap/useNearbyDeparturesState';
 import { useStopSheetState } from './mainMap/useStopSheetState';
+import { useWidgetDeepLink } from './mainMap/useWidgetDeepLink';
 import { MapCanvas } from './MapCanvas';
 import { RouteDirectionBanner } from './RouteDirectionBanner';
 import { RoutePlannerOverlay } from './RoutePlannerOverlay';
@@ -29,12 +31,22 @@ import { SearchBar, type SearchBarHandle } from './SearchBar';
 
 export interface MainMapScreenProps extends MainMapProviderProps {
   nowProvider?: () => Date;
+  deepLinkTarget?: WidgetDeepLinkTarget | null;
+  onDeepLinkHandled?: () => void;
+  onOpenWidgetConfig?: () => void;
 }
 
 const DEFAULT_NOW_PROVIDER = () => new Date();
 
 export function MainMapScreen(props: MainMapScreenProps) {
-  const { transitRepo, favoritesRepo, nowProvider = DEFAULT_NOW_PROVIDER } = props;
+  const {
+    transitRepo,
+    favoritesRepo,
+    nowProvider = DEFAULT_NOW_PROVIDER,
+    deepLinkTarget = null,
+    onDeepLinkHandled,
+    onOpenWidgetConfig,
+  } = props;
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const providers = useMainMapProviders(props);
@@ -55,8 +67,10 @@ export function MainMapScreen(props: MainMapScreenProps) {
     favoritesRepo,
     bikePeProvider: providers.bikePeProvider,
     scooterProvider: providers.scooterProvider,
+    widgetBridge: providers.widgetBridge,
     favoriteStopIds: favState.favoriteStopIds,
     userLocation: mapState.userLocation,
+    nowProvider,
   });
 
   const sheet = useStopSheetState({
@@ -98,9 +112,34 @@ export function MainMapScreen(props: MainMapScreenProps) {
     favoritesRepo,
     bikePeProvider: providers.bikePeProvider,
     scooterProvider: providers.scooterProvider,
+    widgetBridge: providers.widgetBridge,
+    nowProvider,
     searchBarRef,
     defaultPlannerOrigin: bootstrap.defaultPlannerOrigin,
     stopTracking: focus.stopTracking,
+  });
+
+  const closeCompetingOverlaysForDeepLink = useCallback(() => {
+    mapState.setSearchOpen(false);
+    mapState.setFavoritesOpen(false);
+    microState.setLayersPanelOpen(false);
+    microState.selectBikeStation(null);
+    if (planner.isOpen) planner.closePlanner();
+    if (nearby.isOpen) nearby.handleCloseNearby();
+  }, [mapState, microState, nearby, planner]);
+
+  useWidgetDeepLink({
+    isDbReady: mapState.isDbReady,
+    deepLinkTarget,
+    transitRepo,
+    favoritesRepo,
+    widgetBridge: providers.widgetBridge,
+    nowProvider,
+    selectStop: mapState.selectStop,
+    closeCompetingOverlays: closeCompetingOverlaysForDeepLink,
+    trackArrivalAtStop: focus.handleTrackArrivalAtStop,
+    onOpenWidgetConfig,
+    onDeepLinkHandled,
   });
 
   useAndroidBackNavigation({
@@ -259,6 +298,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
         alightAlert={alightAlert}
         nearby={nearby}
         actions={actions}
+        onOpenWidgetConfig={onOpenWidgetConfig}
         onCenterGps={() => void bootstrap.handleCenterGps()}
       />
       {!mapState.isDbReady ? (

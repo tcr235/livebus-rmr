@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_surface_bg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_header_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Busão RMR"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_source_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/widget_source_badge_bg"
+            android:paddingStart="8dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="2dp"
+            android:text="@string/favorites_widget_source_badge"
+            android:textColor="@color/widget_source_text"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/widget_refresh_button"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/favorites_widget_refresh"
+            android:padding="4dp"
+            android:src="@drawable/widget_refresh_icon" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_updated_at"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
+        android:text="Atualizado --:--"
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="10sp" />
+
+    <TextView
+        android:id="@+id/widget_empty_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Favorite paradas ou linhas no Busão RMR para ver as próximas partidas."
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <!-- Bloco de Parada 1 -->
+    <LinearLayout
+        android:id="@+id/widget_stop_1_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/widget_stop_1_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_stop_1_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/favorites_widget_empty_stop"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/widget_s1_r1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+            <TextView android:id="@+id/widget_s1_r1_line" android:layout_width="42dp" android:layout_height="wrap_content" android:background="@drawable/widget_line_badge_bg" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp" android:textColor="@color/widget_badge_text" android:textSize="11sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s1_r1_headsign" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_s1_r1_eta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:textColor="@color/widget_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s1_r1_clock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_s1_r2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+            <TextView android:id="@+id/widget_s1_r2_line" android:layout_width="42dp" android:layout_height="wrap_content" android:background="@drawable/widget_line_badge_bg" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp" android:textColor="@color/widget_badge_text" android:textSize="11sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s1_r2_headsign" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_s1_r2_eta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:textColor="@color/widget_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s1_r2_clock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_s1_r3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+            <TextView android:id="@+id/widget_s1_r3_line" android:layout_width="42dp" android:layout_height="wrap_content" android:background="@drawable/widget_line_badge_bg" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp" android:textColor="@color/widget_badge_text" android:textSize="11sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s1_r3_headsign" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_s1_r3_eta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:textColor="@color/widget_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s1_r3_clock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Bloco de Parada 2 -->
+    <LinearLayout
+        android:id="@+id/widget_stop_2_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/widget_stop_2_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_stop_2_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/favorites_widget_empty_stop"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/widget_s2_r1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+            <TextView android:id="@+id/widget_s2_r1_line" android:layout_width="42dp" android:layout_height="wrap_content" android:background="@drawable/widget_line_badge_bg" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp" android:textColor="@color/widget_badge_text" android:textSize="11sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s2_r1_headsign" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_s2_r1_eta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:textColor="@color/widget_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s2_r1_clock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_s2_r2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+            <TextView android:id="@+id/widget_s2_r2_line" android:layout_width="42dp" android:layout_height="wrap_content" android:background="@drawable/widget_line_badge_bg" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp" android:textColor="@color/widget_badge_text" android:textSize="11sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s2_r2_headsign" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_s2_r2_eta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:textColor="@color/widget_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s2_r2_clock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_s2_r3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+            <TextView android:id="@+id/widget_s2_r3_line" android:layout_width="42dp" android:layout_height="wrap_content" android:background="@drawable/widget_line_badge_bg" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp" android:textColor="@color/widget_badge_text" android:textSize="11sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s2_r3_headsign" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_s2_r3_eta" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:textColor="@color/widget_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/widget_s2_r3_clock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>
