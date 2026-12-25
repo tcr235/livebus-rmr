@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
-import { evaluateQuota, parseQuotaOutput } from './auto-lib.js';
-import { AGY_INSTALL_HINT, loadAutoEnv, probeAgyCapabilities, runAgyQuota } from './agy-client.mjs';
+import { evaluateQuota, parseQuotaOutput, resolveLoopExecutionPlan } from './auto-lib.js';
+import {
+  AGY_INSTALL_HINT,
+  isClaudeSwapEnabled,
+  loadAutoEnv,
+  probeAgyCapabilities,
+  runAgyQuota,
+} from './agy-client.mjs';
 
-export { evaluateQuota, parseQuotaOutput };
+export { evaluateQuota, parseQuotaOutput, resolveLoopExecutionPlan };
 
 loadAutoEnv();
 
@@ -29,6 +35,10 @@ export function checkQuota(options = {}) {
     options.minWeeklyPct ?? process.env.AUTO_MIN_WEEKLY_PCT,
     20
   );
+  const minReviewPct = toNumberOrDefault(
+    options.minReviewPct ?? process.env.AUTO_MIN_REVIEW_GEMINI_PCT,
+    5
+  );
 
   const probe = probeAgyCapabilities();
   const quotaRun = runAgyQuota(probe.agyBin);
@@ -38,9 +48,15 @@ export function checkQuota(options = {}) {
       ok: false,
       status: 'missing_cli',
       exitCode: 3,
+      mode: 'blocked',
+      swapReason: null,
       reason: AGY_INSTALL_HINT,
       sessionPct: null,
       weeklyPct: null,
+      groups: null,
+      builder: null,
+      reviewer: null,
+      scout: null,
       raw: quotaRun,
       probe,
     };
@@ -51,19 +67,44 @@ export function checkQuota(options = {}) {
       ok: false,
       status: 'error',
       exitCode: 3,
+      mode: 'blocked',
+      swapReason: null,
       reason: `Falha ao executar "${quotaRun.commandUsed ?? 'agy usage'}" (exit ${quotaRun.exitCode}): ${quotaRun.stderr.trim() || 'sem saída'}`,
       sessionPct: null,
       weeklyPct: null,
+      groups: null,
+      builder: null,
+      reviewer: null,
+      scout: null,
       raw: quotaRun,
       probe,
     };
   }
 
   const parsed = parseQuotaOutput(quotaRun.stdout);
-  const evaluation = evaluateQuota(parsed, { minSessionPct, minWeeklyPct });
+  const legacy = evaluateQuota(parsed, { minSessionPct, minWeeklyPct });
+  const plan = resolveLoopExecutionPlan(parsed, {
+    minSessionPct,
+    minWeeklyPct,
+    minReviewSessionPct: minReviewPct,
+    minReviewWeeklyPct: minReviewPct,
+    claudeSwapEnabled: options.claudeSwapEnabled ?? isClaudeSwapEnabled(),
+    builderModel: process.env.AUTO_BUILDER_MODEL || null,
+    reviewerModel: process.env.AUTO_REVIEWER_MODEL || null,
+    scoutModel: process.env.AUTO_SCOUT_MODEL || process.env.AUTO_REVIEWER_MODEL || null,
+    claudeBuilderModel: process.env.AUTO_CLAUDE_BUILDER_MODEL || 'sonnet',
+    claudeBuilderEffort: process.env.AUTO_CLAUDE_BUILDER_EFFORT || 'medium',
+    claudeReviewerModel: process.env.AUTO_CLAUDE_REVIEWER_MODEL || 'opus',
+    claudeReviewerEffort: process.env.AUTO_CLAUDE_REVIEWER_EFFORT || 'medium',
+    claudeScoutModel: process.env.AUTO_CLAUDE_SCOUT_MODEL || 'opus',
+    claudeScoutEffort: process.env.AUTO_CLAUDE_SCOUT_EFFORT || 'medium',
+    swapReviewerModel: process.env.AUTO_FALLBACK_REVIEWER_MODEL || 'gemini-4-neon-medium',
+  });
 
   return {
-    ...evaluation,
+    ...plan,
+    sessionPct: legacy.sessionPct,
+    weeklyPct: legacy.weeklyPct,
     parsed,
     raw: quotaRun,
     probe,
@@ -108,9 +149,15 @@ function runCli() {
           ok: result.ok,
           status: result.status,
           exitCode: result.exitCode,
+          mode: result.mode,
+          swapReason: result.swapReason ?? null,
           reason: result.reason,
           sessionPct: result.sessionPct,
           weeklyPct: result.weeklyPct,
+          groups: result.groups ?? null,
+          builder: result.builder ?? null,
+          reviewer: result.reviewer ?? null,
+          scout: result.scout ?? null,
           format: result.parsed?.format ?? null,
           buckets: result.parsed?.buckets ?? [],
         },

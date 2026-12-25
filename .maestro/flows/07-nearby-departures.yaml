@@ -1,0 +1,40 @@
+appId: com.livebusrmr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- tapOn:
+    id: "onboarding-skip-button"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "nearby-departures-button"
+    timeout: 45000
+- tapOn:
+    id: "nearby-departures-button"
+- extendedWaitUntil:
+    visible:
+      id: "nearby-sheet-title"
+    timeout: 10000
+- assertVisible:
+    id: "nearby-radius-chip-400"
+- tapOn:
+    id: "nearby-radius-chip-800"
+- assertVisible:
+    id: "nearby-sheet-subtitle"
+- tapOn:
+    id: "nearby-track-button-.*"
+    index: 0
+    optional: true
+- tapOn:
+    id: "focus-exit-button"
+    optional: true
+- tapOn:
+    id: "nearby-sheet-close-button"
+    optional: true
+- extendedWaitUntil:
+    notVisible:
+      id: "nearby-sheet-title"
+    timeout: 5000

@@ -407,41 +407,61 @@ export function discoverTopologyChains(params: {
     // Passo B: 1 baldeação (2 ônibus) — cruzamento direto entre p1 e destBoardables via TI/450m footpath
     for (const [p1Idx, origEntry] of originByPattern.entries()) {
       const p1 = network.patterns[p1Idx]!;
+      const origWalkMeters = origEntry.access.walkMeters;
+      const origWalkSec = origEntry.access.walkSeconds;
+      const origStopId = origEntry.access.stop.stopId;
+      const origOffset = p1.avgOffsetSeconds[origEntry.pos] ?? 0;
+      const p1SigPrefix = `${p1.routeId}:${p1.directionId}>`;
+
       for (let aPos = origEntry.pos + 1; aPos < p1.stopIds.length; aPos += 1) {
         const alightStop = network.stopsById.get(p1.stopIds[aPos]!);
         if (!alightStop) continue;
 
-        const p1RideSec = Math.max(
-          120,
-          (p1.avgOffsetSeconds[aPos] ?? 0) - (p1.avgOffsetSeconds[origEntry.pos] ?? 0)
-        );
+        const p1RideSec = Math.max(120, (p1.avgOffsetSeconds[aPos] ?? 0) - origOffset);
+        const xfers = getTransferNeighbors(index, alightStop);
 
-        for (const xfer of getTransferNeighbors(index, alightStop)) {
+        for (let xi = 0; xi < xfers.length; xi += 1) {
+          const xfer = xfers[xi]!;
           const candidates2 = destBoardablesByStop.get(xfer.toStop.stopId);
           if (!candidates2) continue;
 
-          for (const c2 of candidates2) {
+          for (let ci = 0; ci < candidates2.length; ci += 1) {
+            const c2 = candidates2[ci]!;
             const p2 = network.patterns[c2.patternIdx]!;
             if (p2.routeId === p1.routeId) continue;
-            if (c2.destAccess.stop.stopId === origEntry.access.stop.stopId) continue;
+            if (c2.destAccess.stop.stopId === origStopId) continue;
 
-            const totalWalkMeters =
-              origEntry.access.walkMeters + xfer.walkMeters + c2.destAccess.walkMeters;
+            const totalWalkMeters = origWalkMeters + xfer.walkMeters + c2.destAccess.walkMeters;
             if (maxWalkMeters !== null && totalWalkMeters > maxWalkMeters) continue;
 
             const p2RideSec = Math.max(
               120,
               (p2.avgOffsetSeconds[c2.destPos] ?? 0) - (p2.avgOffsetSeconds[c2.boardPos] ?? 0)
             );
-            const totalWalkSec =
-              origEntry.access.walkSeconds + xfer.walkSeconds + c2.destAccess.walkSeconds;
+            const totalWalkSec = origWalkSec + xfer.walkSeconds + c2.destAccess.walkSeconds;
             const estDuration = totalWalkSec + p1RideSec + p2RideSec + 360;
             const isTi = xfer.isInsideTi;
             const farePenalty =
               isTi || p1RideSec + 360 <= 7200 ? 0 : EXTRA_FARE_PENALTY_SECONDS;
+            const estScore =
+              estDuration +
+              TRANSFER_PENALTY_SECONDS +
+              farePenalty +
+              Math.round(totalWalkSec * 0.25);
 
-            registerChain({
-              signature: `${p1.routeId}:${p1.directionId}>${p2.routeId}:${p2.directionId}`,
+            const sig = `${p1SigPrefix}${p2.routeId}:${p2.directionId}`;
+            const prevScore = bestBySignature.get(sig);
+            const beatsScore = !prevScore || estScore < prevScore.estimatedScore;
+            const prevWalk = shortestWalkBySignature.get(sig);
+            const beatsWalk =
+              !prevWalk ||
+              totalWalkMeters < prevWalk.totalWalkMeters ||
+              (totalWalkMeters === prevWalk.totalWalkMeters &&
+                estDuration < prevWalk.estimatedDurationSeconds);
+            if (!beatsScore && !beatsWalk) continue;
+
+            const chain: TopologyCandidateChain = {
+              signature: sig,
               originAccess: origEntry.access,
               destAccess: c2.destAccess,
               legs: [
@@ -463,12 +483,10 @@ export function discoverTopologyChains(params: {
               transfers: [xfer],
               totalWalkMeters,
               estimatedDurationSeconds: estDuration,
-              estimatedScore:
-                estDuration +
-                TRANSFER_PENALTY_SECONDS +
-                farePenalty +
-                Math.round(totalWalkSec * 0.25),
-            });
+              estimatedScore: estScore,
+            };
+            if (beatsScore) bestBySignature.set(sig, chain);
+            if (beatsWalk) shortestWalkBySignature.set(sig, chain);
           }
         }
       }
@@ -564,8 +582,24 @@ export function discoverTopologyChains(params: {
                     ? 0
                     : EXTRA_FARE_PENALTY_SECONDS;
 
-                registerChain({
-                  signature: `${hub.leg1.pattern.routeId}:${hub.leg1.pattern.directionId}>${p2.routeId}:${p2.directionId}>${p3.routeId}:${p3.directionId}`,
+                const estScore =
+                  estDuration +
+                  2 * TRANSFER_PENALTY_SECONDS +
+                  farePenalty +
+                  Math.round(totalWalkSec * 0.25);
+                const sig = `${hub.leg1.pattern.routeId}:${hub.leg1.pattern.directionId}>${p2.routeId}:${p2.directionId}>${p3.routeId}:${p3.directionId}`;
+                const prevScore = bestBySignature.get(sig);
+                const beatsScore = !prevScore || estScore < prevScore.estimatedScore;
+                const prevWalk = shortestWalkBySignature.get(sig);
+                const beatsWalk =
+                  !prevWalk ||
+                  totalWalkMeters < prevWalk.totalWalkMeters ||
+                  (totalWalkMeters === prevWalk.totalWalkMeters &&
+                    estDuration < prevWalk.estimatedDurationSeconds);
+                if (!beatsScore && !beatsWalk) continue;
+
+                const chain: TopologyCandidateChain = {
+                  signature: sig,
                   originAccess: hub.originAccess,
                   destAccess: c3.destAccess,
                   legs: [
@@ -588,12 +622,10 @@ export function discoverTopologyChains(params: {
                   transfers: [xfer1, xfer2],
                   totalWalkMeters,
                   estimatedDurationSeconds: estDuration,
-                  estimatedScore:
-                    estDuration +
-                    2 * TRANSFER_PENALTY_SECONDS +
-                    farePenalty +
-                    Math.round(totalWalkSec * 0.25),
-                });
+                  estimatedScore: estScore,
+                };
+                if (beatsScore) bestBySignature.set(sig, chain);
+                if (beatsWalk) shortestWalkBySignature.set(sig, chain);
               }
             }
           }

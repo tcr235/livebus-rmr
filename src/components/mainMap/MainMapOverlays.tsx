@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { Pressable, StyleSheet, Text } from 'react-native';
+import { Clock } from 'lucide-react-native';
 
 import type { FavoritesRepository } from '@/data/db/favoritesRepository';
 import type { Stop } from '@/domain/models/transit';
@@ -7,19 +9,25 @@ import { useMapStore } from '@/store/mapStore';
 import { useMicromobilityStore } from '@/store/micromobilityStore';
 import { useOnboardingStore } from '@/store/onboardingStore';
 import { useRoutePlannerStore } from '@/store/routePlannerStore';
-import { spacing } from '@/theme/tokens';
+import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
+import { useTheme } from '@/theme/useTheme';
 
 import { AboutLegalModal } from '../AboutLegalModal';
+import { AlightAlertStatusCard } from '../AlightAlertStatusCard';
+import { AlightStopPickerModal } from '../AlightStopPickerModal';
 import { BikeStationSheet } from '../BikeStationSheet';
 import { FavoritesPanel } from '../FavoritesPanel';
 import { FocusHud } from '../FocusHud';
 import { MapLayersPanel } from '../MapLayersPanel';
+import { NearbyDeparturesSheet } from '../NearbyDeparturesSheet';
 import { OnboardingModal } from '../OnboardingModal';
 import { QuickActions } from '../QuickActions';
 import { StopBottomSheet } from '../StopBottomSheet';
 import { triggerLightHaptic } from './haptics';
+import type { useAlightAlert } from './useAlightAlert';
 import type { useLiveFocusTracking } from './useLiveFocusTracking';
 import type { useMainMapActions } from './useMainMapActions';
+import type { useNearbyDeparturesState } from './useNearbyDeparturesState';
 import type { useStopSheetState } from './useStopSheetState';
 
 export interface MainMapOverlaysProps {
@@ -31,6 +39,8 @@ export interface MainMapOverlaysProps {
   favoriteStopsList: Stop[];
   sheet: ReturnType<typeof useStopSheetState>;
   focus: ReturnType<typeof useLiveFocusTracking>;
+  alightAlert: ReturnType<typeof useAlightAlert>;
+  nearby: ReturnType<typeof useNearbyDeparturesState>;
   actions: ReturnType<typeof useMainMapActions>;
   onCenterGps: () => void;
 }
@@ -44,9 +54,12 @@ export function MainMapOverlays({
   favoriteStopsList,
   sheet,
   focus,
+  alightAlert,
+  nearby,
   actions,
   onCenterGps,
 }: MainMapOverlaysProps) {
+  const theme = useTheme();
   const {
     isDbReady,
     isFavoritesOpen,
@@ -75,6 +88,32 @@ export function MainMapOverlays({
       ? Math.max(bottomInset, spacing.md) + 188
       : Math.max(bottomInset, spacing.md) + 24;
 
+  const nearbyBtnStyles = useMemo(
+    () =>
+      StyleSheet.create({
+        pill: {
+          position: 'absolute',
+          left: spacing.lg,
+          bottom: Math.max(bottomInset, spacing.md) + 24,
+          minHeight: touchTargetMin,
+          paddingHorizontal: spacing.lg,
+          borderRadius: radii.pill,
+          backgroundColor: theme.accent.primary,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.xs,
+          zIndex: 15,
+          ...elevation.floating,
+        },
+        text: {
+          fontSize: typography.sizes.body,
+          fontWeight: '700',
+          color: theme.accent.primaryText,
+        },
+      }),
+    [bottomInset, theme]
+  );
+
   const handleCompleteOnboarding = () => {
     void completeOnboarding(favoritesRepo);
   };
@@ -90,7 +129,33 @@ export function MainMapOverlays({
         onClose={() => setFavoritesOpen(false)}
       />
 
-      {!selectedStop && !selectedBikeStation && !focus.activeSelection && !isPlannerOpen ? (
+      {!selectedStop &&
+      !selectedBikeStation &&
+      !focus.activeSelection &&
+      !isPlannerOpen &&
+      !nearby.isOpen ? (
+        <Pressable
+          testID="nearby-departures-button"
+          style={nearbyBtnStyles.pill}
+          onPress={() => {
+            setSearchOpen(false);
+            setFavoritesOpen(false);
+            setLayersPanelOpen(false);
+            nearby.handleOpenNearby();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir partidas perto de mim"
+        >
+          <Clock size={18} color={theme.accent.primaryText} />
+          <Text style={nearbyBtnStyles.text}>Perto de mim</Text>
+        </Pressable>
+      ) : null}
+
+      {!selectedStop &&
+      !selectedBikeStation &&
+      !focus.activeSelection &&
+      !isPlannerOpen &&
+      !nearby.isOpen ? (
         <QuickActions
           bottomOffset={quickActionsBottomOffset}
           hasFavorites={favoriteStopIds.length > 0 || favoriteRouteIds.length > 0}
@@ -118,6 +183,31 @@ export function MainMapOverlays({
 
       <AboutLegalModal visible={isAboutOpen} onClose={() => setAboutOpen(false)} />
 
+      <AlightStopPickerModal
+        visible={alightAlert.isPickerOpen}
+        isLoading={alightAlert.isLoadingSequence}
+        error={alightAlert.sequenceError}
+        tripSequence={alightAlert.tripSequence}
+        selectedTargetStop={alightAlert.selectedTargetStop}
+        isAlertActive={alightAlert.isActive}
+        onSelectStop={alightAlert.selectTargetStop}
+        onConfirm={() => alightAlert.handleConfirmTarget()}
+        onCancelActive={alightAlert.handleCancelAlert}
+        onClose={alightAlert.closePicker}
+      />
+
+      {!focus.activeSelection && alightAlert.isActive && alightAlert.progress && alightAlert.tripSequence ? (
+        <AlightAlertStatusCard
+          variant="floating"
+          routeShortName={alightAlert.tripSequence.routeShortName}
+          progress={alightAlert.progress}
+          gpsError={alightAlert.gpsError}
+          topInset={topInset}
+          onChangeStop={alightAlert.handleOpenChangeStop}
+          onCancel={alightAlert.handleCancelAlert}
+        />
+      ) : null}
+
       <OnboardingModal
         visible={isDbReady && isOnboardingVisible}
         currentStep={onboardingStep}
@@ -142,6 +232,24 @@ export function MainMapOverlays({
         bottomInset={bottomInset}
         onPlanRouteToStation={actions.handlePlanRouteToBikeStation}
         onClose={() => selectBikeStation(null)}
+      />
+
+      <NearbyDeparturesSheet
+        visible={nearby.isOpen && !isPlannerOpen && !selectedStop && !focus.activeSelection}
+        isLoading={nearby.isLoading}
+        error={nearby.error}
+        anchor={nearby.anchor}
+        hasUserLocation={nearby.hasUserLocation}
+        radiusMeters={nearby.radiusMeters}
+        nearbyStopCount={nearby.nearbyStopCount}
+        groups={nearby.groups}
+        onChangeRadius={nearby.handleChangeRadius}
+        onToggleAnchor={nearby.handleToggleAnchor}
+        onRefresh={nearby.handleRefreshNearby}
+        onToggleFavoriteRoute={actions.handleToggleFavRoute}
+        onTrackGroup={(group) => void focus.handleTrackNearbyDeparture(group)}
+        onSelectStop={actions.handleSelectStop}
+        onClose={nearby.handleCloseNearby}
       />
 
       <StopBottomSheet
@@ -175,6 +283,19 @@ export function MainMapOverlays({
         initialDistanceMeters={focus.initialDistanceMeters}
         keepWidgetOnExit={focus.keepWidgetOnExit}
         bottomInset={bottomInset}
+        alightAlertActive={alightAlert.isActive}
+        alightAlertProgress={alightAlert.progress}
+        alightAlertGpsError={alightAlert.gpsError}
+        onOpenAlightAlert={() => {
+          if (focus.activeSelection) {
+            alightAlert.handleOpenForFocus(
+              focus.activeSelection,
+              focus.trackedBuses[0] ?? null
+            );
+          }
+        }}
+        onChangeAlightStop={alightAlert.handleOpenChangeStop}
+        onCancelAlightAlert={alightAlert.handleCancelAlert}
         onToggleKeepWidgetOnExit={focus.handleToggleKeepWidgetOnExit}
         onExit={focus.handleExitFocus}
       />

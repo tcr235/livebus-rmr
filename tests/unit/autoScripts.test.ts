@@ -3,13 +3,16 @@ import {
   appendCapability,
   appendProposals,
   approveProposal,
+  approveProposalsBatch,
   buildReleasePrBody,
   buildReleasePrTitle,
   chunkTelegramMessage,
+  classifyBucketGroup,
   createEmptyReleaseGate,
   detectAgyCapabilities,
   detectAgyQuotaError,
   discardProposal,
+  discardProposalsBatch,
   escapeTelegramHtml,
   evaluateQuota,
   extractGateFailureSummary,
@@ -23,6 +26,7 @@ import {
   normalizeCommitMessage,
   parseBacklogTasks,
   parseEnvContent,
+  parseProposalTargetArg,
   parseProposals,
   parseQuotaOutput,
   parseReviewerOutput,
@@ -30,8 +34,10 @@ import {
   parseTelegramCommand,
   recordTaskInReleaseGate,
   removeTaskFromReleaseGate,
+  resolveLoopExecutionPlan,
   runReviewerWithRetry,
   shouldTriggerReleaseGate,
+  summarizeGroupQuotas,
   updateTaskStatus,
   validateAutomationBranch,
 } from '../../scripts/auto/auto-lib';
@@ -787,6 +793,185 @@ Flags:
           stderr: '',
         })
       ).toBe(true);
+    });
+  });
+
+  describe('parseProposalTargetArg, approveProposalsBatch e discardProposalsBatch', () => {
+    const sampleProposals = [
+      '# Propostas',
+      '',
+      '- [x] **P01**: Já aprovada.',
+      '- [ ] **P02**: Alerta de desembarque.',
+      '- [-] **P03**: Já descartada.',
+      '- [ ] **P04**: Modo alto contraste.',
+      '- [ ] **P05**: Compartilhar ETA.',
+      '',
+    ].join('\n');
+
+    const sampleBacklog = ['# Backlog', '', '- [x] **T08**: Feedback.', ''].join('\n');
+
+    it('interpreta todas, listas deduplicadas e entradas inválidas', () => {
+      expect(parseProposalTargetArg('todas')).toEqual({ mode: 'all', ids: [] });
+      expect(parseProposalTargetArg('ALL')).toEqual({ mode: 'all', ids: [] });
+      expect(parseProposalTargetArg('*')).toEqual({ mode: 'all', ids: [] });
+      expect(parseProposalTargetArg('P01')).toEqual({ mode: 'ids', ids: ['P01'] });
+      expect(parseProposalTargetArg('p01, P02 P01')).toEqual({ mode: 'ids', ids: ['P01', 'P02'] });
+      expect(parseProposalTargetArg('')).toEqual({ mode: 'invalid', ids: [] });
+      expect(parseProposalTargetArg('invalido')).toEqual({ mode: 'invalid', ids: [] });
+    });
+
+    it('aprova todas as pendentes em ordem e ignora já processadas', () => {
+      const res = approveProposalsBatch(sampleProposals, sampleBacklog, 'todas');
+      expect(res.ok).toBe(true);
+      expect(res.approved.map((a) => `${a.proposalId}->${a.taskId}`)).toEqual([
+        'P02->T09',
+        'P04->T10',
+        'P05->T11',
+      ]);
+      expect(res.proposalsMd).toContain('- [x] **P02**:');
+      expect(res.proposalsMd).toContain('- [x] **P04**:');
+      expect(res.proposalsMd).toContain('- [x] **P05**:');
+      expect(res.proposalsMd).toContain('- [-] **P03**:');
+
+      const empty = approveProposalsBatch(res.proposalsMd, res.backlogMd, 'todas');
+      expect(empty.ok).toBe(false);
+      expect(empty.reason).toContain('Nenhuma proposta pendente');
+    });
+
+    it('aprova subconjunto específico e descarta em lote', () => {
+      const subset = approveProposalsBatch(sampleProposals, sampleBacklog, 'P02 P05');
+      expect(subset.ok).toBe(true);
+      expect(subset.approved.map((a) => a.proposalId)).toEqual(['P02', 'P05']);
+      expect(subset.proposalsMd).toContain('- [ ] **P04**:');
+
+      const discarded = discardProposalsBatch(sampleProposals, 'todas');
+      expect(discarded.ok).toBe(true);
+      expect(discarded.discarded).toEqual(['P02', 'P04', 'P05']);
+      expect(discarded.proposalsMd).toContain('- [-] **P02**:');
+      expect(discarded.proposalsMd).toContain('- [-] **P04**:');
+      expect(discarded.proposalsMd).toContain('- [-] **P05**:');
+
+      const discSubset = discardProposalsBatch(sampleProposals, 'P02 P04');
+      expect(discSubset.ok).toBe(true);
+      expect(discSubset.discarded).toEqual(['P02', 'P04']);
+      expect(discSubset.proposalsMd).toContain('- [ ] **P05**:');
+    });
+  });
+
+  describe('Role-Swap Fallback (Gemini <-> Claude Code)', () => {
+    const makeParsed = (gemini5h: number, geminiWeek: number, claude5h: number, claudeWeek: number) => ({
+      ok: true,
+      format: 'json' as const,
+      sessionPct: Math.min(gemini5h, claude5h),
+      weeklyPct: Math.min(geminiWeek, claudeWeek),
+      buckets: [
+        { id: 'gemini-5h', group: 'Gemini Models', window: 'session' as const, remainingPct: gemini5h, resetTime: null },
+        { id: 'gemini-weekly', group: 'Gemini Models', window: 'weekly' as const, remainingPct: geminiWeek, resetTime: null },
+        { id: '3p-5h', group: 'Claude and GPT models', window: 'session' as const, remainingPct: claude5h, resetTime: null },
+        { id: '3p-weekly', group: 'Claude and GPT models', window: 'weekly' as const, remainingPct: claudeWeek, resetTime: null },
+      ],
+      rawSummary: 'mock',
+    });
+
+    it('separa buckets por grupo Gemini e Claude AGY', () => {
+      expect(classifyBucketGroup({ group: 'Gemini Models', id: 'gemini-5h' })).toBe('gemini');
+      expect(classifyBucketGroup({ group: 'Claude and GPT models', id: '3p-weekly' })).toBe('claude');
+      expect(classifyBucketGroup({ group: 'Other', id: 'misc' })).toBe('other');
+
+      const groups = summarizeGroupQuotas(makeParsed(80, 50, 10, 30));
+      expect(groups.gemini).toEqual({ sessionPct: 80, weeklyPct: 50 });
+      expect(groups.claude).toEqual({ sessionPct: 10, weeklyPct: 30 });
+    });
+
+    it('mantém modo normal quando ambos os grupos estão acima da reserva', () => {
+      const plan = resolveLoopExecutionPlan(makeParsed(60, 48, 100, 32), {
+        claudeSwapEnabled: true,
+        builderModel: 'gemini-pro-orchestrator-neon',
+        reviewerModel: 'claude-opus-5-5-medium',
+        scoutModel: 'gemini-4-neon-high',
+      });
+      expect(plan.ok).toBe(true);
+      expect(plan.mode).toBe('normal');
+      expect(plan.builder).toEqual({ provider: 'agy', model: 'gemini-pro-orchestrator-neon', effort: null });
+      expect(plan.reviewer).toEqual({ provider: 'agy', model: 'claude-opus-5-5-medium', effort: null });
+      expect(plan.scout).toEqual({ provider: 'agy', model: 'gemini-4-neon-high', effort: null });
+    });
+
+    it('ativa modo Swap (Claude Code -> Gemini) mantendo Scout no AGY enquanto Gemini tiver reserva', () => {
+      const claudeLow = resolveLoopExecutionPlan(makeParsed(50, 40, 10, 18), {
+        claudeSwapEnabled: true,
+        scoutModel: 'gemini-4-neon-high',
+        claudeBuilderModel: 'sonnet',
+        claudeBuilderEffort: 'medium',
+        claudeScoutModel: 'opus',
+        claudeScoutEffort: 'medium',
+        swapReviewerModel: 'gemini-4-neon-medium',
+      });
+      expect(claudeLow.ok).toBe(true);
+      expect(claudeLow.mode).toBe('swap');
+      expect(claudeLow.builder).toEqual({ provider: 'claude', model: 'sonnet', effort: 'medium' });
+      expect(claudeLow.reviewer).toEqual({ provider: 'agy', model: 'gemini-4-neon-medium', effort: null });
+      expect(claudeLow.scout).toEqual({ provider: 'agy', model: 'gemini-4-neon-high', effort: null });
+
+      const geminiLow = resolveLoopExecutionPlan(makeParsed(12, 40, 80, 60), {
+        claudeSwapEnabled: true,
+        minSessionPct: 15,
+        minReviewSessionPct: 5,
+        claudeScoutModel: 'opus',
+        claudeScoutEffort: 'medium',
+        swapReviewerModel: 'gemini-4-neon-medium',
+      });
+      expect(geminiLow.ok).toBe(true);
+      expect(geminiLow.mode).toBe('swap');
+      expect(geminiLow.swapReason).toContain('Gemini abaixo da reserva');
+      expect(geminiLow.scout).toEqual({ provider: 'claude', model: 'opus', effort: 'medium' });
+    });
+
+    it('ativa Nível 3 (claude_full) quando Gemini cai abaixo da reserva de review e volta ao normal após reset', () => {
+      const fullClaude = resolveLoopExecutionPlan(makeParsed(3, 40, 10, 18), {
+        claudeSwapEnabled: true,
+        minReviewSessionPct: 5,
+        claudeBuilderModel: 'sonnet',
+        claudeBuilderEffort: 'medium',
+        claudeReviewerModel: 'opus',
+        claudeReviewerEffort: 'medium',
+        claudeScoutModel: 'opus',
+        claudeScoutEffort: 'medium',
+      });
+      expect(fullClaude.ok).toBe(true);
+      expect(fullClaude.mode).toBe('claude_full');
+      expect(fullClaude.builder).toEqual({ provider: 'claude', model: 'sonnet', effort: 'medium' });
+      expect(fullClaude.reviewer).toEqual({ provider: 'claude', model: 'opus', effort: 'medium' });
+      expect(fullClaude.scout).toEqual({ provider: 'claude', model: 'opus', effort: 'medium' });
+
+      // Após reset das cotas no Antigravity, volta automaticamente ao modo normal
+      const recovered = resolveLoopExecutionPlan(makeParsed(95, 90, 100, 85), {
+        claudeSwapEnabled: true,
+        builderModel: 'gemini-pro-orchestrator-neon',
+        reviewerModel: 'claude-opus-5-5-medium',
+        scoutModel: 'gemini-4-neon-high',
+      });
+      expect(recovered.mode).toBe('normal');
+      expect(recovered.builder?.provider).toBe('agy');
+      expect(recovered.reviewer?.provider).toBe('agy');
+      expect(recovered.scout?.provider).toBe('agy');
+    });
+
+    it('bloqueia quando Swap está desativado e alguma cota cai abaixo da reserva', () => {
+      const swapOff = resolveLoopExecutionPlan(makeParsed(50, 40, 10, 18), {
+        claudeSwapEnabled: false,
+      });
+      expect(swapOff.ok).toBe(false);
+      expect(swapOff.exitCode).toBe(2);
+      expect(swapOff.mode).toBe('blocked');
+      expect(swapOff.scout).toEqual({ provider: 'agy', model: null, effort: null });
+
+      const bothOff = resolveLoopExecutionPlan(makeParsed(3, 40, 10, 18), {
+        claudeSwapEnabled: false,
+      });
+      expect(bothOff.ok).toBe(false);
+      expect(bothOff.exitCode).toBe(2);
+      expect(bothOff.scout).toBeNull();
     });
   });
 });

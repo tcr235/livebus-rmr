@@ -72,26 +72,43 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
     calendarDates: CalendarDateEntry[];
   } | null = null;
   private patternNetworkCache: RoutingPatternNetwork | null = null;
-  private activeRoutesCache = new Map<string, Set<string>>();
+  private childrenByParentCache: Map<string, string[]> | null = null;
+  private shapePointsCache = new Map<string, ShapePoint[]>();
+  private routeServiceIdsPromise: Promise<Map<string, string[]>> | null = null;
+  private serviceIdSetCache = new WeakMap<readonly string[], Set<string>>();
 
   constructor(
     private readonly db: SqliteExecutor,
     private readonly repo: TransitRepository
   ) {}
 
-  private async getActiveRouteIdsForServices(serviceIds: readonly string[]): Promise<Set<string>> {
-    const key = Array.from(serviceIds).sort().join('|');
-    const cached = this.activeRoutesCache.get(key);
-    if (cached) {
-      return cached;
+  private async resolveEffectiveStopIdsFast(stopId: string): Promise<string[]> {
+    if (this.childrenByParentCache) {
+      const children = this.childrenByParentCache.get(stopId);
+      return children && children.length > 0 ? [stopId, ...children] : [stopId];
     }
-    const rows = await this.db.getAllAsync<{ route_id: string }>(
-      `SELECT DISTINCT route_id FROM trips WHERE service_id IN (${placeholders(serviceIds.length)})`,
-      serviceIds
-    );
-    const routeSet = new Set(rows.map((r) => r.route_id));
-    this.activeRoutesCache.set(key, routeSet);
-    return routeSet;
+    return this.repo.resolveEffectiveStopIds(stopId);
+  }
+
+  private getRouteServiceIds(): Promise<Map<string, string[]>> {
+    if (!this.routeServiceIdsPromise) {
+      this.routeServiceIdsPromise = (async () => {
+        const rows = await this.db.getAllAsync<{ route_id: string; service_id: string }>(
+          'SELECT DISTINCT route_id, service_id FROM trips'
+        );
+        const byRoute = new Map<string, string[]>();
+        for (const row of rows) {
+          const list = byRoute.get(row.route_id);
+          if (list) {
+            list.push(row.service_id);
+          } else {
+            byRoute.set(row.route_id, [row.service_id]);
+          }
+        }
+        return byRoute;
+      })();
+    }
+    return this.routeServiceIdsPromise;
   }
 
   async getStopsInBoundingBox(bbox: BoundingBox): Promise<Stop[]> {
@@ -193,12 +210,20 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
          JOIN routes r ON r.route_id = g.route_id
          WHERE g.rn = 1`
       ),
+      this.getRouteServiceIds(),
     ]);
 
     const stopsById = new Map<string, Stop>();
+    const childrenByParent = new Map<string, string[]>();
     for (const s of allStops) {
       stopsById.set(s.stopId, s);
+      if (s.parentStation && s.parentStation !== s.stopId) {
+        const list = childrenByParent.get(s.parentStation) ?? [];
+        list.push(s.stopId);
+        childrenByParent.set(s.parentStation, list);
+      }
     }
+    this.childrenByParentCache = childrenByParent;
 
     const repByTrip = new Map<string, (typeof repTrips)[number]>();
     for (const row of repTrips) {
@@ -220,10 +245,10 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
         stop_sequence: number;
         arrival_seconds: number;
       }>(
-        `SELECT trip_id, stop_id, CAST(stop_sequence AS INTEGER) AS stop_sequence, arrival_seconds
+        `SELECT trip_id, stop_id, stop_sequence, arrival_seconds
          FROM stop_times
          WHERE trip_id IN (${placeholders(chunk.length)})
-         ORDER BY trip_id ASC, CAST(stop_sequence AS INTEGER) ASC`,
+         ORDER BY trip_id ASC, stop_sequence ASC`,
         chunk
       );
 
@@ -268,12 +293,21 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
   }): Promise<RoutingDepartureCandidate | null> {
     if (params.serviceIds.length === 0) return null;
 
-    const activeRoutes = await this.getActiveRouteIdsForServices(params.serviceIds);
-    if (!activeRoutes.has(params.routeId)) {
+    const routeServices = (await this.getRouteServiceIds()).get(params.routeId);
+    if (!routeServices || routeServices.length === 0) {
+      return null;
+    }
+    let activeSet = this.serviceIdSetCache.get(params.serviceIds);
+    if (!activeSet) {
+      activeSet = new Set(params.serviceIds);
+      this.serviceIdSetCache.set(params.serviceIds, activeSet);
+    }
+    const matchingServiceIds = routeServices.filter((sid) => activeSet.has(sid));
+    if (matchingServiceIds.length === 0) {
       return null;
     }
 
-    const effectiveStopIds = await this.repo.resolveEffectiveStopIds(params.stopId);
+    const effectiveStopIds = await this.resolveEffectiveStopIdsFast(params.stopId);
     const row = await this.db.getFirstAsync<{
       trip_id: string;
       route_id: string;
@@ -296,7 +330,7 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
          t.trip_headsign,
          t.shape_id,
          st.stop_id AS board_stop_id,
-         CAST(st.stop_sequence AS INTEGER) AS board_stop_sequence,
+         st.stop_sequence AS board_stop_sequence,
          st.arrival_seconds,
          st.departure_seconds
        FROM stop_times st
@@ -306,8 +340,8 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
          AND st.arrival_seconds BETWEEN ? AND ?
          AND t.route_id = ?
          AND t.direction_id = ?
-         AND t.service_id IN (${placeholders(params.serviceIds.length)})
-       ORDER BY st.departure_seconds ASC
+         AND t.service_id IN (${placeholders(matchingServiceIds.length)})
+       ORDER BY st.arrival_seconds ASC
        LIMIT 1`,
       [
         ...effectiveStopIds,
@@ -315,7 +349,7 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
         params.maxDepartureSeconds,
         params.routeId,
         params.directionId,
-        ...params.serviceIds,
+        ...matchingServiceIds,
       ]
     );
 
@@ -353,22 +387,24 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
       stop_sequence: number;
       shape_dist_traveled: number | null;
     }>(
-      `SELECT trip_id, stop_id, arrival_seconds, departure_seconds, CAST(stop_sequence AS INTEGER) AS stop_sequence, shape_dist_traveled
+      `SELECT trip_id, stop_id, arrival_seconds, departure_seconds, stop_sequence, shape_dist_traveled
        FROM stop_times
        WHERE trip_id = ?
-         AND CAST(stop_sequence AS INTEGER) >= ?
-       ORDER BY CAST(stop_sequence AS INTEGER) ASC`,
+         AND stop_sequence >= ?
+       ORDER BY stop_sequence ASC`,
       [params.tripId, params.boardStopSequence]
     );
 
     if (stRows.length < 2) return null;
 
     const effectiveAlightIds = new Set(
-      await this.repo.resolveEffectiveStopIds(params.alightStopId)
+      await this.resolveEffectiveStopIdsFast(params.alightStopId)
     );
-    const alightStopObj = await this.repo.getStopById(params.alightStopId);
+    const cachedStops = this.patternNetworkCache?.stopsById;
+    const alightStopObj =
+      cachedStops?.get(params.alightStopId) ?? (await this.repo.getStopById(params.alightStopId));
     if (alightStopObj?.parentStation) {
-      const parentSiblings = await this.repo.resolveEffectiveStopIds(alightStopObj.parentStation);
+      const parentSiblings = await this.resolveEffectiveStopIdsFast(alightStopObj.parentStation);
       parentSiblings.forEach((id) => effectiveAlightIds.add(id));
     }
 
@@ -384,9 +420,20 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
           .map((r) => r.stop_id)
       )
     );
-    const stops = await this.repo.getStopsByIds(relevantStopIds);
     const stopsById = new Map<string, Stop>();
-    for (const s of stops) stopsById.set(s.stopId, s);
+    const missingIds: string[] = [];
+    for (const id of relevantStopIds) {
+      const cached = cachedStops?.get(id);
+      if (cached) {
+        stopsById.set(id, cached);
+      } else {
+        missingIds.push(id);
+      }
+    }
+    if (missingIds.length > 0) {
+      const fetched = await this.repo.getStopsByIds(missingIds);
+      for (const s of fetched) stopsById.set(s.stopId, s);
+    }
 
     return {
       alightSeconds: match.arrival_seconds,
@@ -532,6 +579,10 @@ export class SqliteRoutingDataSource implements RoutingDataSource {
   }
 
   async getShapePoints(shapeId: string): Promise<ShapePoint[]> {
-    return this.repo.getShapePoints(shapeId);
+    const cached = this.shapePointsCache.get(shapeId);
+    if (cached) return cached;
+    const points = await this.repo.getShapePoints(shapeId);
+    this.shapePointsCache.set(shapeId, points);
+    return points;
   }
 }

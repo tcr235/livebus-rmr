@@ -88,6 +88,29 @@ class LiveBusTrackingModule(
   }
 
   @ReactMethod
+  fun notifyAlightAlert(title: String, body: String, severity: String) {
+    try {
+      BusTrackingForegroundService.showAlightAlertNotification(
+        reactContext,
+        title,
+        body,
+        severity
+      )
+    } catch (_: Throwable) {
+      // Ignora caso o sistema bloqueie notificações
+    }
+  }
+
+  @ReactMethod
+  fun cancelAlightAlert() {
+    try {
+      BusTrackingForegroundService.cancelAlightAlertNotification(reactContext)
+    } catch (_: Throwable) {
+      // Ignora silenciosamente
+    }
+  }
+
+  @ReactMethod
   fun setPipAutoEnterEnabled(enabled: Boolean) {
     autoEnterPip = enabled
     reactContext.currentActivity?.let { activity ->
@@ -157,6 +180,13 @@ class LiveBusTrackingModule(
       if (!ctx.hasActiveReactInstance()) return
       ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
         .emit("LiveBusTrackingStoppedFromNotification", null)
+    }
+
+    fun emitAlightAlertDismissed() {
+      val ctx = activeReactContext ?: return
+      if (!ctx.hasActiveReactInstance()) return
+      ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("LiveBusTrackingAlightAlertDismissed", null)
     }
   }
 }

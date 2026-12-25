@@ -15,6 +15,8 @@ interface UseAndroidBackNavigationParams {
   favoritesRepo: FavoritesRepository;
   isAboutOpen: boolean;
   setAboutOpen: (open: boolean) => void;
+  isAlightPickerOpen?: boolean;
+  closeAlightPicker?: () => void;
   isSearchOpen: boolean;
   searchQuery: string;
   handleCloseSearch: () => void;
@@ -28,6 +30,8 @@ interface UseAndroidBackNavigationParams {
   stopTracking: () => void;
   selectedStop: Stop | null;
   clearSelectedStop: () => void;
+  isNearbyOpen?: boolean;
+  closeNearby?: () => void;
   isLayersPanelOpen: boolean;
   setLayersPanelOpen: (open: boolean) => void;
   selectedBikeStation: BikeStation | null;
@@ -47,6 +51,8 @@ export function useAndroidBackNavigation({
   favoritesRepo,
   isAboutOpen,
   setAboutOpen,
+  isAlightPickerOpen = false,
+  closeAlightPicker,
   isSearchOpen,
   searchQuery,
   handleCloseSearch,
@@ -60,6 +66,8 @@ export function useAndroidBackNavigation({
   stopTracking,
   selectedStop,
   clearSelectedStop,
+  isNearbyOpen = false,
+  closeNearby,
   isLayersPanelOpen,
   setLayersPanelOpen,
   selectedBikeStation,
@@ -82,6 +90,10 @@ export function useAndroidBackNavigation({
       }
       if (isAboutOpen) {
         setAboutOpen(false);
+        return true;
+      }
+      if (isAlightPickerOpen) {
+        closeAlightPicker?.();
         return true;
       }
       if (isSearchOpen) {
@@ -108,6 +120,10 @@ export function useAndroidBackNavigation({
         clearSelectedStop();
         return true;
       }
+      if (isNearbyOpen) {
+        closeNearby?.();
+        return true;
+      }
       if (isLayersPanelOpen) {
         setLayersPanelOpen(false);
         return true;
@@ -132,14 +148,18 @@ export function useAndroidBackNavigation({
     cancelPickingOnMap,
     clearRoutePreview,
     clearSelectedStop,
+    closeNearby,
+    closeAlightPicker,
     closePlanner,
     completeOnboarding,
     favoritesRepo,
     handleCloseSearch,
     isAboutOpen,
+    isAlightPickerOpen,
     isDbReady,
     isFavoritesOpen,
     isLayersPanelOpen,
+    isNearbyOpen,
     isOnboardingVisible,
     isPlannerOpen,
     isSearchOpen,

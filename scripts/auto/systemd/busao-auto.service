@@ -9,6 +9,6 @@ WorkingDirectory=__WORKDIR__
 EnvironmentFile=__ENV_FILE__
 Environment=PATH=__PATH__
 ExecStart=/usr/bin/env bash __WORKDIR__/scripts/auto/cron-wrapper.sh
-TimeoutStartSec=30min
+TimeoutStartSec=90min
 StandardOutput=journal
 StandardError=journal

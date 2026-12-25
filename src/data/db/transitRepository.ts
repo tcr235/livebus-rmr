@@ -16,7 +16,20 @@ import type {
   Trip,
 } from '@/domain/models/transit';
 
+import type { AlightTripSequence } from '@/domain/alightAlert/types';
+import type { NearbyStopWithWalk } from '@/domain/nearby/nearbyDepartures';
+import { DEFAULT_NEARBY_RADIUS_METERS } from '@/domain/nearby/nearbyDepartures';
+
+import {
+  type NearbyDeparturesQueryResult,
+  queryNearbyDepartures,
+  queryStopsWithinRadius,
+} from './nearbyDeparturesQuery';
 import type { SqliteExecutor } from './sqliteExecutor';
+import {
+  queryTripStopSequence,
+  type TripStopSequenceParams,
+} from './tripStopSequenceQuery';
 
 interface StopRow {
   stop_id: string;
@@ -219,6 +232,41 @@ export class TransitRepository {
       [stopId]
     );
     return row ? mapStopRow(row) : null;
+  }
+
+  async getStopsWithinRadius(
+    lat: number,
+    lon: number,
+    radiusMeters: number = DEFAULT_NEARBY_RADIUS_METERS,
+    options?: { limit?: number }
+  ): Promise<NearbyStopWithWalk[]> {
+    return queryStopsWithinRadius(this.db, lat, lon, radiusMeters, options);
+  }
+
+  async getNearbyDepartures(
+    lat: number,
+    lon: number,
+    now: Date,
+    options?: {
+      radiusMeters?: number;
+      windowMinutes?: number;
+      maxStops?: number;
+      limit?: number;
+    }
+  ): Promise<NearbyDeparturesQueryResult> {
+    const { calendars, calendarDates } = await this.loadCalendarData();
+    return queryNearbyDepartures({
+      db: this.db,
+      calendars,
+      calendarDates,
+      lat,
+      lon,
+      now,
+      radiusMeters: options?.radiusMeters,
+      windowMinutes: options?.windowMinutes,
+      maxStops: options?.maxStops,
+      limit: options?.limit,
+    });
   }
 
   async searchStopsAndRoutes(query: string, limit = 16): Promise<SearchResult[]> {
@@ -635,7 +683,7 @@ export class TransitRepository {
       `SELECT shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence, shape_dist_traveled
        FROM shapes
        WHERE shape_id = ?
-       ORDER BY CAST(shape_pt_sequence AS INTEGER) ASC`,
+       ORDER BY shape_pt_sequence ASC`,
       [shapeId]
     );
     return rows.map((r) => ({
@@ -645,6 +693,17 @@ export class TransitRepository {
       sequence: Number(r.shape_pt_sequence),
       distTraveled: r.shape_dist_traveled,
     }));
+  }
+
+  async getTripStopSequence(
+    params: TripStopSequenceParams
+  ): Promise<AlightTripSequence | null> {
+    return queryTripStopSequence(
+      this.db,
+      (stopId) => this.resolveEffectiveStopIds(stopId),
+      (shapeId) => this.getShapePoints(shapeId),
+      params
+    );
   }
 
   async getActiveTripsForRouteAndStop(

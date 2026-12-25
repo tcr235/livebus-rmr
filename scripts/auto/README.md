@@ -75,6 +75,13 @@ Ao iniciar, o bot registra automaticamente o menu nativo clicável via `setMyCom
 - **Regra de `git worktree`:** nunca usa `gh pr merge --delete-branch` porque `main` permanece checked out em `~/livebus`. O merge é feito com `--squash --subject "<english-title>"` seguido de `git fetch origin main && git reset --hard origin/main`.
 - **Commits em inglês:** todos os commits gerados pela automação, títulos de PR e squash merge seguem **Conventional Commits em inglês** (`<type>(<scope>): <subject>`, imperativo, minúscula, `<= 72` caracteres, sem ponto final). `summary`, `capabilityAdded`, backlog, propostas e Telegram continuam em português.
 
+## Fallback Role-Swap em 3 Níveis (Antigravity ↔ Claude Code CLI)
+As cotas do Antigravity são reavaliadas a **cada ciclo**, então tudo volta automaticamente para o Antigravity assim que as janelas resetarem:
+- **Nível 1 (`normal`):** Builder Gemini (`gemini-pro-orchestrator-neon`) → Reviewer Claude AGY (`claude-opus-5-5-medium`); Scout no Gemini (`gemini-4-neon-high`).
+- **Nível 2 (`swap` — Claude AGY ou Gemini abaixo da reserva `15%/20%`, com Gemini ≥ `5%`):** Builder Claude Code (`AUTO_CLAUDE_BUILDER_MODEL=sonnet`, `AUTO_CLAUDE_BUILDER_EFFORT=medium`) → Reviewer Gemini (`AUTO_FALLBACK_REVIEWER_MODEL=gemini-4-neon-medium`).
+- **Nível 3 (`claude_full` — Gemini abaixo de `AUTO_MIN_REVIEW_GEMINI_PCT=5%`):** Builder Claude Code (`sonnet/medium`) → Reviewer Claude Code (`AUTO_CLAUDE_REVIEWER_MODEL=opus`, `AUTO_CLAUDE_REVIEWER_EFFORT=medium`).
+- **Scout:** continua no Gemini AGY enquanto acima de `15%/20%`; abaixo disso, cai para Claude Code (`AUTO_CLAUDE_SCOUT_MODEL=opus`, `AUTO_CLAUDE_SCOUT_EFFORT=medium`) com apenas `WebSearch,WebFetch`.
+
 ## Segurança
 - O loop (`run-loop.mjs`), o Scout (`run-scout.mjs`) e os commits do bot recusam operar em `main`, `master` ou fora da branch isolada `auto/improvements`.
 - Segredos ficam exclusivamente em `~/.config/busao-auto.env` (`chmod 600`), fora do Git.

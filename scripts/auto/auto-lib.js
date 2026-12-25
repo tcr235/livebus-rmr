@@ -467,6 +467,182 @@ function summarizeWindowPcts(buckets) {
 }
 
 /**
+ * Classifica o grupo de cota de um bucket do `agy usage --json`.
+ * @param {{ group?: string; id?: string }} bucket
+ * @returns {'gemini' | 'claude' | 'other'}
+ */
+function classifyBucketGroup(bucket) {
+  const key = `${bucket?.group ?? ''} ${bucket?.id ?? ''}`.toLowerCase();
+  if (/gemini|neon|carbon|helium|hydrogen|orchestrator/.test(key)) {
+    return 'gemini';
+  }
+  if (/claude|3p|anthropic|opus|sonnet|gpt/.test(key)) {
+    return 'claude';
+  }
+  return 'other';
+}
+
+/**
+ * Separa as janelas de cota (sessão 5h e semanal) por grupo (`gemini` vs `claude`).
+ * @param {object} parsed
+ */
+function summarizeGroupQuotas(parsed) {
+  const buckets = Array.isArray(parsed?.buckets) ? parsed.buckets : [];
+  const geminiBuckets = buckets.filter((b) => classifyBucketGroup(b) === 'gemini');
+  const claudeBuckets = buckets.filter((b) => classifyBucketGroup(b) === 'claude');
+  return {
+    gemini: summarizeWindowPcts(geminiBuckets),
+    claude: summarizeWindowPcts(claudeBuckets),
+    overall: {
+      sessionPct: parsed?.sessionPct ?? null,
+      weeklyPct: parsed?.weeklyPct ?? null,
+    },
+  };
+}
+
+function meetsQuotaReserve(windowSummary, minSessionPct, minWeeklyPct) {
+  const sessionOk =
+    windowSummary.sessionPct === null || windowSummary.sessionPct >= minSessionPct;
+  const weeklyOk =
+    windowSummary.weeklyPct === null || windowSummary.weeklyPct >= minWeeklyPct;
+  return sessionOk && weeklyOk;
+}
+
+/**
+ * Define o plano de execução do ciclo considerando o modo Role-Swap:
+ * - Normal: Builder Gemini (AGY) -> Reviewer Claude (AGY)
+ * - Swap: Builder Claude Code CLI -> Reviewer Gemini (AGY)
+ * - Blocked: cota insuficiente mesmo considerando o modo Swap
+ */
+function resolveLoopExecutionPlan(parsed, options = {}) {
+  const minSessionPct = Number.isFinite(options.minSessionPct) ? options.minSessionPct : 15;
+  const minWeeklyPct = Number.isFinite(options.minWeeklyPct) ? options.minWeeklyPct : 20;
+  const minReviewSessionPct = Number.isFinite(options.minReviewSessionPct)
+    ? options.minReviewSessionPct
+    : 5;
+  const minReviewWeeklyPct = Number.isFinite(options.minReviewWeeklyPct)
+    ? options.minReviewWeeklyPct
+    : 5;
+
+  const claudeSwapEnabled = Boolean(options.claudeSwapEnabled);
+  const builderModel = options.builderModel || null;
+  const reviewerModel = options.reviewerModel || null;
+  const scoutModel = options.scoutModel || null;
+  const claudeBuilderModel = options.claudeBuilderModel || 'sonnet';
+  const claudeBuilderEffort = options.claudeBuilderEffort || 'medium';
+  const claudeReviewerModel = options.claudeReviewerModel || 'opus';
+  const claudeReviewerEffort = options.claudeReviewerEffort || 'medium';
+  const claudeScoutModel = options.claudeScoutModel || 'opus';
+  const claudeScoutEffort = options.claudeScoutEffort || 'medium';
+  const swapReviewerModel = options.swapReviewerModel || 'gemini-4-neon-medium';
+
+  const groups = summarizeGroupQuotas(parsed);
+
+  if (!parsed || !parsed.ok) {
+    return {
+      ok: false,
+      status: 'error',
+      exitCode: 1,
+      mode: 'blocked',
+      swapReason: null,
+      reason: parsed?.reason ?? 'Falha ao ler cota do agy.',
+      groups,
+      builder: null,
+      reviewer: null,
+      scout: null,
+    };
+  }
+
+  const hasGemini = groups.gemini.sessionPct !== null || groups.gemini.weeklyPct !== null;
+  const hasClaude = groups.claude.sessionPct !== null || groups.claude.weeklyPct !== null;
+  const geminiSummary = hasGemini ? groups.gemini : groups.overall;
+  const claudeSummary = hasClaude ? groups.claude : groups.overall;
+
+  const geminiBuilderOk = meetsQuotaReserve(geminiSummary, minSessionPct, minWeeklyPct);
+  const claudeAgyOk = meetsQuotaReserve(claudeSummary, minSessionPct, minWeeklyPct);
+  const geminiReviewOk = meetsQuotaReserve(geminiSummary, minReviewSessionPct, minReviewWeeklyPct);
+
+  // Scout volta automaticamente ao Antigravity assim que Gemini resetar acima da reserva
+  const scout = geminiBuilderOk
+    ? { provider: 'agy', model: scoutModel, effort: null }
+    : claudeSwapEnabled
+      ? { provider: 'claude', model: claudeScoutModel, effort: claudeScoutEffort }
+      : null;
+
+  if (geminiBuilderOk && claudeAgyOk) {
+    return {
+      ok: true,
+      status: 'ok',
+      exitCode: 0,
+      mode: 'normal',
+      swapReason: null,
+      reason: `Modo Normal (Gemini: ${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem | Claude AGY: ${claudeSummary.sessionPct ?? 'n/a'}% 5h / ${claudeSummary.weeklyPct ?? 'n/a'}% sem)`,
+      groups,
+      builder: { provider: 'agy', model: builderModel, effort: null },
+      reviewer: { provider: 'agy', model: reviewerModel, effort: null },
+      scout,
+    };
+  }
+
+  if (claudeSwapEnabled && geminiReviewOk) {
+    const reasons = [];
+    if (!claudeAgyOk) {
+      reasons.push(
+        `Claude AGY abaixo da reserva (${claudeSummary.sessionPct ?? 'n/a'}% 5h / ${claudeSummary.weeklyPct ?? 'n/a'}% sem)`
+      );
+    }
+    if (!geminiBuilderOk) {
+      reasons.push(
+        `Gemini abaixo da reserva de Builder (${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem)`
+      );
+    }
+    const swapReason = reasons.join('; ');
+    return {
+      ok: true,
+      status: 'swap',
+      exitCode: 0,
+      mode: 'swap',
+      swapReason,
+      reason: `Modo Swap ativo (${swapReason}) — Builder: Claude Code (${claudeBuilderModel}/${claudeBuilderEffort}) | Reviewer: Gemini (${swapReviewerModel})`,
+      groups,
+      builder: { provider: 'claude', model: claudeBuilderModel, effort: claudeBuilderEffort },
+      reviewer: { provider: 'agy', model: swapReviewerModel, effort: null },
+      scout,
+    };
+  }
+
+  if (claudeSwapEnabled && !geminiReviewOk) {
+    const swapReason = `Gemini abaixo da reserva de review (${geminiSummary.sessionPct ?? 'n/a'}% 5h / ${geminiSummary.weeklyPct ?? 'n/a'}% sem < ${minReviewSessionPct}%/${minReviewWeeklyPct}%)`;
+    return {
+      ok: true,
+      status: 'claude_full',
+      exitCode: 0,
+      mode: 'claude_full',
+      swapReason,
+      reason: `Modo Claude Full ativo (${swapReason}) — Builder: Claude Code (${claudeBuilderModel}/${claudeBuilderEffort}) | Reviewer: Claude Code (${claudeReviewerModel}/${claudeReviewerEffort})`,
+      groups,
+      builder: { provider: 'claude', model: claudeBuilderModel, effort: claudeBuilderEffort },
+      reviewer: { provider: 'claude', model: claudeReviewerModel, effort: claudeReviewerEffort },
+      scout,
+    };
+  }
+
+  const baseReason = evaluateQuota(parsed, { minSessionPct, minWeeklyPct }).reason;
+  return {
+    ok: false,
+    status: 'low_quota',
+    exitCode: 2,
+    mode: 'blocked',
+    swapReason: null,
+    reason: baseReason,
+    groups,
+    builder: null,
+    reviewer: null,
+    scout,
+  };
+}
+
+/**
  * Faz parsing resiliente da saída de `agy usage --json` (JSON, NDJSON stream-json, plano ou texto).
  * @param {string} rawStdout
  */
@@ -1372,6 +1548,156 @@ function discardProposal(proposalsMd, proposalId) {
   };
 }
 
+/**
+ * Interpreta o argumento de /aprovar ou /descartar:
+ * - "todas" | "tudo" | "all" | "*" -> todas as pendentes
+ * - "P01" ou "P01 P02, P03" -> lista deduplicada de IDs
+ */
+function parseProposalTargetArg(rawArg) {
+  const trimmed = String(rawArg ?? '').trim();
+  if (!trimmed) {
+    return { mode: 'invalid', ids: [] };
+  }
+  if (/^(todas|tudo|all|\*)$/i.test(trimmed)) {
+    return { mode: 'all', ids: [] };
+  }
+  const tokens = trimmed.split(/[\s,;]+/).filter(Boolean);
+  if (tokens.length === 0 || !tokens.every((tok) => /^P\d+$/i.test(tok))) {
+    return { mode: 'invalid', ids: [] };
+  }
+  const seen = new Set();
+  const ids = [];
+  for (const tok of tokens) {
+    const upper = tok.toUpperCase();
+    if (!seen.has(upper)) {
+      seen.add(upper);
+      ids.push(upper);
+    }
+  }
+  return { mode: 'ids', ids };
+}
+
+/**
+ * Aprova uma, várias ou todas as propostas pendentes em uma única operação atômica.
+ */
+function approveProposalsBatch(proposalsMd, backlogMd, targetArg) {
+  const parsed = parseProposalTargetArg(targetArg);
+  if (parsed.mode === 'invalid') {
+    return {
+      ok: false,
+      approved: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      reason: 'Uso: /aprovar P01 | /aprovar P01 P02 | /aprovar todas',
+    };
+  }
+
+  const targetIds =
+    parsed.mode === 'all'
+      ? parseProposals(proposalsMd)
+          .filter((p) => p.status === 'pending')
+          .map((p) => p.id)
+      : parsed.ids;
+
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      approved: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      backlogMd: String(backlogMd ?? ''),
+      reason: 'Nenhuma proposta pendente para aprovar.',
+    };
+  }
+
+  let currentProposalsMd = String(proposalsMd ?? '');
+  let currentBacklogMd = String(backlogMd ?? '');
+  const approved = [];
+  const errors = [];
+
+  for (const id of targetIds) {
+    const res = approveProposal(currentProposalsMd, currentBacklogMd, id);
+    if (res.ok) {
+      currentProposalsMd = res.proposalsMd;
+      currentBacklogMd = res.backlogMd;
+      approved.push({ proposalId: id, taskId: res.taskId, proposalText: res.proposalText });
+    } else {
+      errors.push({ proposalId: id, reason: res.reason });
+    }
+  }
+
+  return {
+    ok: approved.length > 0,
+    approved,
+    errors,
+    proposalsMd: currentProposalsMd,
+    backlogMd: currentBacklogMd,
+    reason:
+      approved.length === 0
+        ? errors.map((e) => e.reason).join(' ') || 'Não foi possível aprovar as propostas.'
+        : undefined,
+  };
+}
+
+/**
+ * Descarta uma, várias ou todas as propostas pendentes em uma única operação atômica.
+ */
+function discardProposalsBatch(proposalsMd, targetArg) {
+  const parsed = parseProposalTargetArg(targetArg);
+  if (parsed.mode === 'invalid') {
+    return {
+      ok: false,
+      discarded: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      reason: 'Uso: /descartar P01 | /descartar P01 P02 | /descartar todas',
+    };
+  }
+
+  const targetIds =
+    parsed.mode === 'all'
+      ? parseProposals(proposalsMd)
+          .filter((p) => p.status === 'pending')
+          .map((p) => p.id)
+      : parsed.ids;
+
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      discarded: [],
+      errors: [],
+      proposalsMd: String(proposalsMd ?? ''),
+      reason: 'Nenhuma proposta pendente para descartar.',
+    };
+  }
+
+  let currentProposalsMd = String(proposalsMd ?? '');
+  const discarded = [];
+  const errors = [];
+
+  for (const id of targetIds) {
+    const res = discardProposal(currentProposalsMd, id);
+    if (res.ok) {
+      currentProposalsMd = res.proposalsMd;
+      discarded.push(id);
+    } else {
+      errors.push({ proposalId: id, reason: res.reason });
+    }
+  }
+
+  return {
+    ok: discarded.length > 0,
+    discarded,
+    errors,
+    proposalsMd: currentProposalsMd,
+    reason:
+      discarded.length === 0
+        ? errors.map((e) => e.reason).join(' ') || 'Não foi possível descartar as propostas.'
+        : undefined,
+  };
+}
+
 function appendCapability(capabilitiesMd, capabilityLine, dateIso) {
   const entry = String(capabilityLine ?? '').trim();
   const base = String(capabilitiesMd ?? '');
@@ -1608,6 +1934,9 @@ module.exports = {
   detectAgyCapabilities,
   parseQuotaOutput,
   evaluateQuota,
+  classifyBucketGroup,
+  summarizeGroupQuotas,
+  resolveLoopExecutionPlan,
   isQuotaErrorText,
   detectAgyQuotaError,
   REVIEWER_JSON_SCHEMA,
@@ -1628,6 +1957,9 @@ module.exports = {
   appendProposals,
   approveProposal,
   discardProposal,
+  parseProposalTargetArg,
+  approveProposalsBatch,
+  discardProposalsBatch,
   appendCapability,
   parseTelegramCommand,
   createEmptyReleaseGate,

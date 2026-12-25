@@ -44,6 +44,36 @@ export interface QuotaEvaluation {
   weeklyPct: number | null;
 }
 
+export interface QuotaWindowSummary {
+  sessionPct: number | null;
+  weeklyPct: number | null;
+}
+
+export interface GroupQuotaSummary {
+  gemini: QuotaWindowSummary;
+  claude: QuotaWindowSummary;
+  overall: QuotaWindowSummary;
+}
+
+export interface AgentRoleTarget {
+  provider: 'agy' | 'claude';
+  model: string | null;
+  effort: string | null;
+}
+
+export interface LoopExecutionPlan {
+  ok: boolean;
+  status: 'ok' | 'swap' | 'claude_full' | 'low_quota' | 'error';
+  exitCode: 0 | 1 | 2;
+  mode: 'normal' | 'swap' | 'claude_full' | 'blocked';
+  swapReason: string | null;
+  reason: string;
+  groups: GroupQuotaSummary;
+  builder: AgentRoleTarget | null;
+  reviewer: AgentRoleTarget | null;
+  scout: AgentRoleTarget | null;
+}
+
 export interface ReviewerDecision {
   decision: 'APPROVE' | 'REQUEST_CHANGES';
   commitMessage: string;
@@ -168,6 +198,28 @@ export function evaluateQuota(
   parsed: ParsedQuota,
   thresholds?: { minSessionPct?: number; minWeeklyPct?: number }
 ): QuotaEvaluation;
+export function classifyBucketGroup(bucket: { group?: string; id?: string }): 'gemini' | 'claude' | 'other';
+export function summarizeGroupQuotas(parsed: ParsedQuota): GroupQuotaSummary;
+export function resolveLoopExecutionPlan(
+  parsed: ParsedQuota,
+  options?: {
+    minSessionPct?: number;
+    minWeeklyPct?: number;
+    minReviewSessionPct?: number;
+    minReviewWeeklyPct?: number;
+    claudeSwapEnabled?: boolean;
+    builderModel?: string | null;
+    reviewerModel?: string | null;
+    scoutModel?: string | null;
+    claudeBuilderModel?: string;
+    claudeBuilderEffort?: string;
+    claudeReviewerModel?: string;
+    claudeReviewerEffort?: string;
+    claudeScoutModel?: string;
+    claudeScoutEffort?: string;
+    swapReviewerModel?: string;
+  }
+): LoopExecutionPlan;
 export function isQuotaErrorText(text: string): boolean;
 export function detectAgyQuotaError(run?: {
   ok?: boolean;
@@ -229,6 +281,32 @@ export function discardProposal(
   proposalsMd: string,
   proposalId: string
 ): { ok: boolean; proposalsMd: string; reason?: string };
+export function parseProposalTargetArg(rawArg: string): {
+  mode: 'all' | 'ids' | 'invalid';
+  ids: string[];
+};
+export function approveProposalsBatch(
+  proposalsMd: string,
+  backlogMd: string,
+  targetArg: string
+): {
+  ok: boolean;
+  approved: { proposalId: string; taskId: string; proposalText?: string }[];
+  errors: { proposalId: string; reason?: string }[];
+  proposalsMd: string;
+  backlogMd: string;
+  reason?: string;
+};
+export function discardProposalsBatch(
+  proposalsMd: string,
+  targetArg: string
+): {
+  ok: boolean;
+  discarded: string[];
+  errors: { proposalId: string; reason?: string }[];
+  proposalsMd: string;
+  reason?: string;
+};
 export function appendCapability(
   capabilitiesMd: string,
   capabilityLine: string | null | undefined,

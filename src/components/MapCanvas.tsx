@@ -35,6 +35,7 @@ import {
   TI_BRT_MIN_ZOOM,
   VIEWPORT_DEBOUNCE_MS,
 } from '@/domain/geo/viewport';
+import type { AlightStopOption } from '@/domain/alightAlert/types';
 import type { BikeStation, ScooterVehicle } from '@/domain/models/micromobility';
 import type {
   BoundingBox,
@@ -61,6 +62,7 @@ interface MapCanvasProps {
   activeSelection: FocusSelection | null;
   activeShape: ShapePoint[];
   trackedBuses: TrackedBus[];
+  alightTargetStop?: AlightStopOption | null;
   routePreview?: RoutePreviewState | null;
   selectedItinerary?: PlannedItinerary | null;
   bikeStations?: BikeStation[];
@@ -88,6 +90,7 @@ function MapCanvasInner({
   activeSelection,
   activeShape,
   trackedBuses,
+  alightTargetStop = null,
   routePreview = null,
   selectedItinerary = null,
   bikeStations = [],
@@ -290,6 +293,29 @@ function MapCanvasInner({
       ],
     };
   }, [activeSelection, activeShape]);
+
+  const alightTargetGeoJson = useMemo<GeoJSON.FeatureCollection<GeoJSON.Point> | null>(() => {
+    if (!alightTargetStop) {
+      return null;
+    }
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          id: `alight-${alightTargetStop.stopId}`,
+          geometry: {
+            type: 'Point',
+            coordinates: [alightTargetStop.stopLon, alightTargetStop.stopLat],
+          },
+          properties: {
+            stopId: alightTargetStop.stopId,
+            stopName: alightTargetStop.stopName,
+          },
+        },
+      ],
+    };
+  }, [alightTargetStop]);
 
   const busesGeoJson = useMemo<GeoJSON.FeatureCollection<GeoJSON.Point> | null>(() => {
     if (!activeSelection || trackedBuses.length === 0) {
@@ -1019,6 +1045,30 @@ function MapCanvasInner({
               paint={{
                 'text-color': theme.routeCasing,
                 'text-opacity': 0.95,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
+
+        {alightTargetGeoJson ? (
+          <GeoJSONSource id="alight-target-stop-source" data={alightTargetGeoJson}>
+            <Layer
+              id="alight-target-stop-halo"
+              type="circle"
+              paint={{
+                'circle-color': theme.traffic.intense,
+                'circle-radius': 14,
+                'circle-opacity': 0.24,
+              }}
+            />
+            <Layer
+              id="alight-target-stop-circle"
+              type="circle"
+              paint={{
+                'circle-color': theme.traffic.intense,
+                'circle-radius': 7,
+                'circle-stroke-color': theme.routeCasing,
+                'circle-stroke-width': 2.5,
               }}
             />
           </GeoJSONSource>

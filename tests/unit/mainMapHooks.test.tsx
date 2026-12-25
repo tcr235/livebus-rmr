@@ -109,6 +109,8 @@ describe('Hooks extraídos de MainMapScreen', () => {
         stopTracking: jest.fn(),
         selectedStop: mockStop,
         clearSelectedStop: jest.fn(),
+        isNearbyOpen: true,
+        closeNearby: jest.fn(),
         isLayersPanelOpen: true,
         setLayersPanelOpen: jest.fn(),
         selectedBikeStation: { id: 'BK1' } as never,
@@ -183,8 +185,14 @@ describe('Hooks extraídos de MainMapScreen', () => {
       expect(backCallback!()).toBe(true);
       expect(baseProps.clearSelectedStop).toHaveBeenCalledTimes(1);
 
-      // 8. Layers panel
+      // 7b. Nearby departures sheet
       p = { ...p, selectedStop: null };
+      await rerender(<Harness {...p} />);
+      expect(backCallback!()).toBe(true);
+      expect(baseProps.closeNearby).toHaveBeenCalledTimes(1);
+
+      // 8. Layers panel
+      p = { ...p, isNearbyOpen: false };
       await rerender(<Harness {...p} />);
       expect(backCallback!()).toBe(true);
       expect(baseProps.setLayersPanelOpen).toHaveBeenCalledWith(false);

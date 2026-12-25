@@ -17,6 +17,12 @@ class BusTrackingForegroundService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_STOP_ALIGHT_ALERT) {
+      cancelAlightAlertNotification(this)
+      LiveBusTrackingModule.emitAlightAlertDismissed()
+      return START_NOT_STICKY
+    }
+
     if (intent?.action == ACTION_STOP) {
       LiveBusTrackingModule.emitStopAction()
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -112,7 +118,7 @@ class BusTrackingForegroundService : Service() {
     val distanceSuffix = if (distanceLabel.isNotBlank()) " · $distanceLabel" else ""
     val title = "Linha $routeShortName · $etaLabel$distanceSuffix"
     val body = if (statusText.isNotBlank()) {
-      "Até $stopName · $sourceLabel"
+      "$statusText · $sourceLabel"
     } else {
       "Até $stopName · $sourceLabel"
     }
@@ -153,8 +159,11 @@ class BusTrackingForegroundService : Service() {
 
   companion object {
     const val CHANNEL_ID = "bus_live_tracking"
+    const val ALERT_CHANNEL_ID = "bus_alight_alert"
     const val NOTIFICATION_ID = 2920
+    const val ALERT_NOTIFICATION_ID = 2921
     const val ACTION_STOP = "com.livebusrmr.app.STOP_LIVE_TRACKING"
+    const val ACTION_STOP_ALIGHT_ALERT = "com.livebusrmr.app.STOP_ALIGHT_ALERT"
 
     const val EXTRA_ROUTE_SHORT_NAME = "routeShortName"
     const val EXTRA_STOP_NAME = "stopName"
@@ -163,5 +172,81 @@ class BusTrackingForegroundService : Service() {
     const val EXTRA_STATUS_TEXT = "statusText"
     const val EXTRA_SOURCE_LABEL = "sourceLabel"
     const val EXTRA_PROGRESS_PERCENT = "progressPercent"
+
+    private fun ensureAlertChannel(context: Context) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val existing = manager.getNotificationChannel(ALERT_CHANNEL_ID)
+        if (existing == null) {
+          val channel = NotificationChannel(
+            ALERT_CHANNEL_ID,
+            "Alerta de desembarque",
+            NotificationManager.IMPORTANCE_HIGH
+          ).apply {
+            description = "Avisa com vibração quando você estiver perto do seu ponto de desembarque."
+            enableVibration(true)
+            setShowBadge(true)
+          }
+          manager.createNotificationChannel(channel)
+        }
+      }
+    }
+
+    fun showAlightAlertNotification(
+      context: Context,
+      title: String,
+      body: String,
+      severity: String
+    ) {
+      ensureAlertChannel(context)
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+      val openIntent = Intent(context, MainActivity::class.java).apply {
+        this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+      val openPendingIntent = PendingIntent.getActivity(
+        context,
+        1011,
+        openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+
+      val dismissIntent = Intent(context, BusTrackingForegroundService::class.java).apply {
+        action = ACTION_STOP_ALIGHT_ALERT
+      }
+      val dismissPendingIntent = PendingIntent.getService(
+        context,
+        1012,
+        dismissIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+
+      val isUrgent = severity == "imminent" || severity == "arrived"
+      val vibrationPattern = if (isUrgent) {
+        longArrayOf(0, 300, 150, 350, 150, 400)
+      } else {
+        longArrayOf(0, 220, 120, 220)
+      }
+
+      val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
+        .setSmallIcon(context.applicationInfo.icon)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setAutoCancel(true)
+        .setCategory(if (isUrgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_NAVIGATION)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setVibrate(vibrationPattern)
+        .setContentIntent(openPendingIntent)
+        .addAction(0, "Encerrar alerta", dismissPendingIntent)
+        .build()
+
+      manager.notify(ALERT_NOTIFICATION_ID, notification)
+    }
+
+    fun cancelAlightAlertNotification(context: Context) {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      manager.cancel(ALERT_NOTIFICATION_ID)
+    }
   }
 }

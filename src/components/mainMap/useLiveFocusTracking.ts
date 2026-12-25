@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef } from 'react';
 
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { LiveTrackingBridge } from '@/data/tracking/liveTrackingBridge';
+import { buildAlightNotificationPayload } from '@/domain/alightAlert/proximityEngine';
 import type { Arrival, Stop } from '@/domain/models/transit';
+import type { NearbyDepartureGroup } from '@/domain/nearby/nearbyDepartures';
 import type { BusLeg, PlannedItinerary } from '@/domain/routing/types';
 import { computeApproachProgress } from '@/domain/tracking/computeApproachProgress';
 import type { BusTrackingProvider } from '@/domain/tracking/types';
+import { useAlightAlertStore } from '@/store/alightAlertStore';
 import { useFocusTrackingStore } from '@/store/focusTrackingStore';
 
 import { triggerLightHaptic } from './haptics';
@@ -17,6 +20,7 @@ interface UseLiveFocusTrackingParams {
   selectedStop: Stop | null;
   selectStop: (stop: Stop, routeId?: string | null, directionId?: number | null) => void;
   closePlanner: () => void;
+  closeNearby?: () => void;
   nowProvider: () => Date;
 }
 
@@ -27,6 +31,7 @@ export function useLiveFocusTracking({
   selectedStop,
   selectStop,
   closePlanner,
+  closeNearby,
   nowProvider,
 }: UseLiveFocusTrackingParams) {
   const requestedNotifPermRef = useRef(false);
@@ -46,6 +51,9 @@ export function useLiveFocusTracking({
     setIsInPipMode,
     stopTracking,
   } = useFocusTrackingStore();
+  const isAlightAlertActive = useAlightAlertStore((s) => s.isActive);
+  const alightAlertProgress = useAlightAlertStore((s) => s.progress);
+  const alightTripSequence = useAlightAlertStore((s) => s.tripSequence);
 
   // Loop leve de atualização (2s) exclusivamente no Modo Foco
   useEffect(() => {
@@ -95,21 +103,25 @@ export function useLiveFocusTracking({
       trafficLabel: primaryBus?.trafficLabel,
     });
 
-    const payload = {
-      routeShortName: activeSelection.routeShortName,
-      stopName: activeSelection.stop.stopName,
-      etaLabel: primaryBus ? progress.etaLabel : 'Aguardando',
-      distanceLabel: primaryBus ? progress.distanceLabel : '--',
-      statusText: progress.statusText,
-      sourceLabel: primaryBus?.sourceLabel ?? 'Estimado · Tabela',
-      progressPercent: progress.progressPercent,
-    };
+    const useAlightPayload = isAlightAlertActive && alightAlertProgress && alightTripSequence;
+    const payload = useAlightPayload
+      ? buildAlightNotificationPayload(alightTripSequence.routeShortName, alightAlertProgress)
+      : {
+          routeShortName: activeSelection.routeShortName,
+          stopName: activeSelection.stop.stopName,
+          etaLabel: primaryBus ? progress.etaLabel : 'Aguardando',
+          distanceLabel: primaryBus ? progress.distanceLabel : '--',
+          statusText: progress.statusText,
+          sourceLabel: primaryBus?.sourceLabel ?? 'Estimado · Tabela',
+          progressPercent: progress.progressPercent,
+        };
 
+    const shouldRunService = keepWidgetOnExit || Boolean(useAlightPayload);
     void liveTrackingBridge.setPipAutoEnter(keepWidgetOnExit);
 
     if (!activeNotifRef.current) {
       activeNotifRef.current = true;
-      if (keepWidgetOnExit) {
+      if (shouldRunService) {
         const startWidget = async () => {
           if (!requestedNotifPermRef.current) {
             requestedNotifPermRef.current = true;
@@ -119,7 +131,7 @@ export function useLiveFocusTracking({
         };
         void startWidget();
       }
-    } else if (keepWidgetOnExit) {
+    } else if (shouldRunService) {
       void liveTrackingBridge.update(payload);
     } else {
       activeNotifRef.current = false;
@@ -127,8 +139,11 @@ export function useLiveFocusTracking({
     }
   }, [
     activeSelection,
+    alightAlertProgress,
+    alightTripSequence,
     initialDistanceMeters,
     initialEtaSeconds,
+    isAlightAlertActive,
     keepWidgetOnExit,
     liveTrackingBridge,
     trackedBuses,
@@ -188,6 +203,30 @@ export function useLiveFocusTracking({
     [closePlanner, nowProvider, selectStop, startTracking, trackingProvider, transitRepo]
   );
 
+  const handleTrackNearbyDeparture = useCallback(
+    async (group: NearbyDepartureGroup) => {
+      triggerLightHaptic();
+      closeNearby?.();
+      selectStop(group.primary.stop, group.routeId, group.directionId);
+      await startTracking(
+        {
+          stop: group.primary.stop,
+          routeId: group.routeId,
+          routeShortName: group.routeShortName,
+          routeLongName: group.routeLongName,
+          tripHeadsign: group.tripHeadsign,
+          shapeId: group.primary.arrival.shapeId,
+          directionId: group.directionId,
+          preferredTripId: group.primary.arrival.tripId,
+        },
+        trackingProvider,
+        transitRepo,
+        nowProvider()
+      );
+    },
+    [closeNearby, nowProvider, selectStop, startTracking, trackingProvider, transitRepo]
+  );
+
   const handleToggleKeepWidgetOnExit = useCallback(() => {
     triggerLightHaptic();
     toggleKeepWidgetOnExit();
@@ -205,6 +244,7 @@ export function useLiveFocusTracking({
     handleTrackBus,
     handleExitFocus,
     handleTrackItineraryBus,
+    handleTrackNearbyDeparture,
     handleToggleKeepWidgetOnExit,
   };
 }

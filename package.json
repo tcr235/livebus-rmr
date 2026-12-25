@@ -10,7 +10,7 @@
     "lint": "eslint .",
     "test": "jest",
     "test:unit": "jest --selectProjects unit",
-    "test:integration": "jest --selectProjects integration",
+    "test:integration": "jest --selectProjects integration --maxWorkers=4",
     "test:e2e": "maestro test .maestro/flows",
     "gtfs:update": "tsx scripts/gtfs-ingest.ts",
     "gtfs:seed": "tsx scripts/gtfs-seed-dev.ts",

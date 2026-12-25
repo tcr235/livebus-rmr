@@ -12,6 +12,11 @@ jest.mock('expo-haptics', () => ({
     Medium: 'medium',
     Heavy: 'heavy',
   },
+  NotificationFeedbackType: {
+    Success: 'success',
+    Warning: 'warning',
+    Error: 'error',
+  },
 }));
 
 jest.mock('expo-location', () => ({
@@ -23,8 +28,12 @@ jest.mock('expo-location', () => ({
       accuracy: 15,
     },
   })),
+  watchPositionAsync: jest.fn(async () => ({
+    remove: jest.fn(),
+  })),
   Accuracy: {
     Balanced: 3,
+    High: 4,
   },
 }));
 

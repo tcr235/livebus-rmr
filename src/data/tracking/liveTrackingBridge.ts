@@ -10,6 +10,12 @@ export interface LiveTrackingNotificationPayload {
   progressPercent: number;
 }
 
+export interface AlightAlertNotificationPayload {
+  title: string;
+  body: string;
+  severity: 'approaching' | 'imminent' | 'arrived';
+}
+
 export interface LiveTrackingBridge {
   requestNotificationPermission(): Promise<boolean>;
   start(payload: LiveTrackingNotificationPayload): Promise<void>;
@@ -18,6 +24,9 @@ export interface LiveTrackingBridge {
   setPipAutoEnter(enabled: boolean): Promise<void>;
   subscribePipModeChange(cb: (isInPip: boolean) => void): () => void;
   subscribeStopAction(cb: () => void): () => void;
+  notifyAlightAlert?(payload: AlightAlertNotificationPayload): Promise<void>;
+  cancelAlightAlert?(): Promise<void>;
+  subscribeAlightAlertDismissed?(cb: () => void): () => void;
 }
 
 interface NativeLiveBusTrackingModule {
@@ -41,6 +50,8 @@ interface NativeLiveBusTrackingModule {
   ) => void;
   stopTracking?: () => void;
   setPipAutoEnterEnabled?: (enabled: boolean) => void;
+  notifyAlightAlert?: (title: string, body: string, severity: string) => void;
+  cancelAlightAlert?: () => void;
 }
 
 const nativeModule = (
@@ -150,6 +161,31 @@ export const defaultLiveTrackingBridge: LiveTrackingBridge = {
     const em = getEmitter();
     if (!em) return () => undefined;
     const sub = em.addListener('LiveBusTrackingStoppedFromNotification', () => {
+      cb();
+    });
+    return () => sub.remove();
+  },
+
+  async notifyAlightAlert(payload): Promise<void> {
+    try {
+      nativeModule?.notifyAlightAlert?.(payload.title, payload.body, payload.severity);
+    } catch {
+      // Fallback silencioso
+    }
+  },
+
+  async cancelAlightAlert(): Promise<void> {
+    try {
+      nativeModule?.cancelAlightAlert?.();
+    } catch {
+      // Fallback silencioso
+    }
+  },
+
+  subscribeAlightAlertDismissed(cb: () => void): () => void {
+    const em = getEmitter();
+    if (!em) return () => undefined;
+    const sub = em.addListener('LiveBusTrackingAlightAlertDismissed', () => {
       cb();
     });
     return () => sub.remove();
