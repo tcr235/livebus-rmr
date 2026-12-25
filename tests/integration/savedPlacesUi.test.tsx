@@ -195,4 +195,14 @@ describe('Lugares salvos e "Me leve pra casa" (RNTL + SQLite real)', () => {
       expect(useRoutePlannerStore.getState().destination?.label).toBe('Casa');
     });
   });
+  it('falha ao ler lugares no atalho abre o editor em vez de rejeição não tratada', async () => {
+    const failing = Object.create(savedPlacesRepo) as SavedPlacesRepository;
+    failing.listPlaces = jest.fn().mockRejectedValue(new Error('db locked'));
+    const screen = await renderScreen({
+      savedPlacesRepo: failing,
+      deepLinkTarget: { kind: 'saved-place', placeKind: 'home' },
+    });
+    expect((await screen.findByTestId('saved-place-name-input')).props.value).toBe('Casa');
+    expect(useRoutePlannerStore.getState().isOpen).toBe(false);
+  });
 });

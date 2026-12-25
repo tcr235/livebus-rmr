@@ -45,7 +45,10 @@ export function useSavedPlaces({
 
   useEffect(() => {
     if (!savedPlacesRepo) return;
-    void useSavedPlacesStore.getState().loadPlaces(savedPlacesRepo);
+    useSavedPlacesStore
+      .getState()
+      .loadPlaces(savedPlacesRepo)
+      .catch(() => undefined); // lista vazia; o app segue utilizável sem lugares salvos
   }, [savedPlacesRepo]);
 
   const openEditorForNew = useCallback((kind: SavedPlaceKind) => {
@@ -101,7 +104,12 @@ export function useSavedPlaces({
   const goToKind = useCallback(
     async (kind: ShortcutPlaceKind) => {
       if (!savedPlacesRepo) return;
-      const saved = findSavedPlaceByKind(await savedPlacesRepo.listPlaces(), kind);
+      let saved: SavedPlace | null = null;
+      try {
+        saved = findSavedPlaceByKind(await savedPlacesRepo.listPlaces(), kind);
+      } catch {
+        // Falha de leitura do rmr-user.db: cai no editor em vez de rejeição não tratada.
+      }
       if (saved) {
         await goToPlace(saved);
       } else {

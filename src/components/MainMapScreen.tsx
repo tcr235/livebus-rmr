@@ -155,6 +155,12 @@ export function MainMapScreen(props: MainMapScreenProps) {
     prepareForPlanner,
   });
 
+  const goToSavedKind = savedPlaces.goToKind;
+  const handleGoToSavedPlace = useCallback(
+    (kind: 'home' | 'work') => void goToSavedKind(kind),
+    [goToSavedKind]
+  );
+
   useWidgetDeepLink({
     isDbReady: mapState.isDbReady,
     deepLinkTarget,
@@ -166,7 +172,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
     closeCompetingOverlays: closeCompetingOverlaysForDeepLink,
     trackArrivalAtStop: focus.handleTrackArrivalAtStop,
     onOpenWidgetConfig,
-    onGoToSavedPlace: (kind) => void savedPlaces.goToKind(kind),
+    onGoToSavedPlace: handleGoToSavedPlace,
     onDeepLinkHandled,
   });
 
