@@ -2,7 +2,7 @@ import React, { useCallback, useImperativeHandle, useMemo, useRef } from 'react'
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ArrowLeft, Bus, CornerUpRight, MapPin, Search, X } from 'lucide-react-native';
 
-import type { SearchResult } from '@/domain/models/transit';
+import type { Route, SearchResult } from '@/domain/models/transit';
 import type { SavedPlace, SavedPlaceKind } from '@/domain/savedPlaces/savedPlaces';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useFontScale } from '@/theme/useFontScale';
@@ -25,6 +25,7 @@ interface SearchBarProps {
   onCloseSearch: () => void;
   onSelectResult: (result: SearchResult) => void;
   onOpenRoutePlanner?: () => void;
+  onOpenLineDetails?: (route: Route, directionId: number) => void;
   savedPlaces?: readonly SavedPlace[];
   onSelectSavedPlace?: (place: SavedPlace) => void;
   onEditSavedPlace?: (place: SavedPlace) => void;
@@ -43,6 +44,7 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
     onCloseSearch,
     onSelectResult,
     onOpenRoutePlanner,
+    onOpenLineDetails,
     savedPlaces,
     onSelectSavedPlace,
     onEditSavedPlace,
@@ -384,13 +386,32 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
                         {item.directionTag}
                       </Text>
                     </View>
-                    <View
-                      style={[styles.resultBadge, { backgroundColor: theme.lineBadge.defaultBg }]}
-                    >
-                      <Text style={[styles.resultBadgeText, { color: theme.lineBadge.defaultText }]}>
-                        {item.route.routeShortName}
-                      </Text>
-                    </View>
+                    {onOpenLineDetails ? (
+                      <Pressable
+                        testID={`search-result-line-details-${idx}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Abrir ficha da linha ${item.route.routeShortName}`}
+                        hitSlop={8}
+                        style={[styles.resultBadge, { backgroundColor: theme.lineBadge.defaultBg }]}
+                        onPress={() => {
+                          inputRef.current?.blur();
+                          Keyboard.dismiss();
+                          onOpenLineDetails(item.route, item.directionId);
+                        }}
+                      >
+                        <Text style={[styles.resultBadgeText, { color: theme.lineBadge.defaultText }]}>
+                          {item.route.routeShortName}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <View
+                        style={[styles.resultBadge, { backgroundColor: theme.lineBadge.defaultBg }]}
+                      >
+                        <Text style={[styles.resultBadgeText, { color: theme.lineBadge.defaultText }]}>
+                          {item.route.routeShortName}
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 </Pressable>
               );

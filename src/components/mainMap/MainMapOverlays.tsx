@@ -19,6 +19,7 @@ import { AlightStopPickerModal } from '../AlightStopPickerModal';
 import { BikeStationSheet } from '../BikeStationSheet';
 import { FavoritesPanel } from '../FavoritesPanel';
 import { FocusHud } from '../FocusHud';
+import { LineDetailsSheet } from '../lineDetails/LineDetailsSheet';
 import { MapLayersPanel } from '../MapLayersPanel';
 import { NearbyDeparturesSheet } from '../NearbyDeparturesSheet';
 import { OnboardingModal } from '../OnboardingModal';
@@ -26,9 +27,11 @@ import { QuickActions } from '../QuickActions';
 import { StopBottomSheet } from '../StopBottomSheet';
 import { triggerLightHaptic } from './haptics';
 import type { useAlightAlert } from './useAlightAlert';
+import type { useLineDetails } from './useLineDetails';
 import type { useLiveFocusTracking } from './useLiveFocusTracking';
 import type { useMainMapActions } from './useMainMapActions';
 import type { useNearbyDeparturesState } from './useNearbyDeparturesState';
+import type { usePassThroughFilter } from './usePassThroughFilter';
 import type { useStopSheetState } from './useStopSheetState';
 
 export interface MainMapOverlaysProps {
@@ -39,6 +42,8 @@ export interface MainMapOverlaysProps {
   setAboutOpen: (open: boolean) => void;
   favoriteStopsList: Stop[];
   sheet: ReturnType<typeof useStopSheetState>;
+  passThrough: ReturnType<typeof usePassThroughFilter>;
+  lineDetails: ReturnType<typeof useLineDetails>;
   focus: ReturnType<typeof useLiveFocusTracking>;
   alightAlert: ReturnType<typeof useAlightAlert>;
   nearby: ReturnType<typeof useNearbyDeparturesState>;
@@ -55,6 +60,8 @@ export function MainMapOverlays({
   setAboutOpen,
   favoriteStopsList,
   sheet,
+  passThrough,
+  lineDetails,
   focus,
   alightAlert,
   nearby,
@@ -297,6 +304,15 @@ export function MainMapOverlays({
         onToggleFavoriteStop={actions.handleToggleFavStop}
         onToggleFavoriteRoute={actions.handleToggleFavRoute}
         onTrackBus={(arrival) => void focus.handleTrackBus(arrival)}
+        onOpenLineDetails={lineDetails.open}
+        passThrough={{
+          options: passThrough.options,
+          destination: passThrough.destination,
+          lines: passThrough.lines,
+          isLoading: passThrough.isLoading,
+          onSelectDestination: passThrough.select,
+          onClear: passThrough.clear,
+        }}
         onClose={() => {
           focus.stopTracking();
           clearSelectedStop();
@@ -324,7 +340,30 @@ export function MainMapOverlays({
         onChangeAlightStop={alightAlert.handleOpenChangeStop}
         onCancelAlightAlert={alightAlert.handleCancelAlert}
         onToggleKeepWidgetOnExit={focus.handleToggleKeepWidgetOnExit}
+        onOpenLineDetails={(selection) =>
+          lineDetails.open(
+            {
+              routeId: selection.routeId,
+              routeShortName: selection.routeShortName,
+              routeLongName: selection.routeLongName,
+            },
+            selection.directionId
+          )
+        }
         onExit={focus.handleExitFocus}
+      />
+
+      <LineDetailsSheet
+        key={lineDetails.target?.routeId ?? 'closed'}
+        visible={lineDetails.isOpen}
+        routeShortName={lineDetails.target?.routeShortName ?? ''}
+        routeLongName={lineDetails.target?.routeLongName ?? ''}
+        details={lineDetails.details}
+        isLoading={lineDetails.isLoading}
+        hasError={lineDetails.hasError}
+        topInset={topInset}
+        onSelectDirection={lineDetails.selectDirection}
+        onClose={lineDetails.close}
       />
     </>
   );

@@ -2,6 +2,14 @@ import { resolveActiveServiceIds } from '@/domain/gtfs/calendar';
 import { type DayType, resolveDayTypeDate } from '@/domain/gtfs/dayType';
 import { formatDirectionMetadata } from '@/domain/gtfs/directionLabel';
 import { formatSecondsToHHMM, getRecifeServiceContexts } from '@/domain/gtfs/time';
+import { rankPassThroughLines } from '@/domain/lineDetails/passThrough';
+import {
+  HEADWAY_DAY_TYPES,
+  type HeadwayDayType,
+  type LineDetailsData,
+  type PassThroughDestination,
+  type PassThroughLine,
+} from '@/domain/lineDetails/types';
 import type {
   Arrival,
   BoundingBox,
@@ -27,6 +35,11 @@ import {
   queryStopsWithinRadius,
 } from './nearbyDeparturesQuery';
 import type { SqliteExecutor } from './sqliteExecutor';
+import {
+  queryLineDetails,
+  queryPassThroughDestinations,
+  queryPassThroughTrips,
+} from './lineDetailsQuery';
 import {
   queryTripStopSequence,
   type TripStopSequenceParams,
@@ -678,6 +691,54 @@ export class TransitRepository {
       scheduledTime: formatSecondsToHHMM(row.arrival_seconds),
       isPast: dayType === 'today' && row.arrival_seconds < primaryCtx.effectiveSeconds,
     }));
+  }
+
+  async getLineDetails(
+    routeId: string,
+    now: Date,
+    directionId?: number
+  ): Promise<LineDetailsData | null> {
+    const { calendars, calendarDates } = await this.loadCalendarData();
+    const activeServicesByDayType = {} as Record<HeadwayDayType, string[]>;
+    for (const dayType of HEADWAY_DAY_TYPES) {
+      const date = resolveDayTypeDate(dayType, now);
+      activeServicesByDayType[dayType] = Array.from(
+        resolveActiveServiceIds(date.dateStr, date.dayOfWeek, calendars, calendarDates)
+      );
+    }
+    return queryLineDetails(this.db, { routeId, directionId, activeServicesByDayType });
+  }
+
+  /** Linhas que, saindo de `originStopId`, passam depois por `destinationStopId`. */
+  async getLinesPassingThrough(
+    originStopId: string,
+    destinationStopId: string,
+    now: Date
+  ): Promise<PassThroughLine[]> {
+    const [originIds, destinationIds, { calendars, calendarDates }] = await Promise.all([
+      this.resolveEffectiveStopIds(originStopId),
+      this.resolveEffectiveStopIds(destinationStopId),
+      this.loadCalendarData(),
+    ]);
+    const rows = [];
+    for (const ctx of getRecifeServiceContexts(now)) {
+      const activeServices = Array.from(
+        resolveActiveServiceIds(ctx.dateStr, ctx.dayOfWeek, calendars, calendarDates)
+      );
+      rows.push(
+        ...(await queryPassThroughTrips(this.db, {
+          originStopIds: originIds,
+          destinationStopIds: destinationIds,
+          activeServices,
+          nowSeconds: ctx.effectiveSeconds,
+        }))
+      );
+    }
+    return rankPassThroughLines(rows);
+  }
+
+  async getPassThroughDestinations(originStopId: string): Promise<PassThroughDestination[]> {
+    return queryPassThroughDestinations(this.db, await this.resolveEffectiveStopIds(originStopId));
   }
 
   async getShapePoints(shapeId: string): Promise<ShapePoint[]> {

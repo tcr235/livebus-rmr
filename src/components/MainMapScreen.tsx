@@ -23,11 +23,13 @@ import { MainMapOverlays } from './mainMap/MainMapOverlays';
 import { SavedPlacesOverlays } from './mainMap/SavedPlacesOverlays';
 import { useAlightAlert } from './mainMap/useAlightAlert';
 import { useAndroidBackNavigation } from './mainMap/useAndroidBackNavigation';
+import { useLineDetails } from './mainMap/useLineDetails';
 import { useLiveFocusTracking } from './mainMap/useLiveFocusTracking';
 import { useMainMapActions } from './mainMap/useMainMapActions';
 import { useMainMapBootstrap } from './mainMap/useMainMapBootstrap';
 import { useMainMapProviders, type MainMapProviderProps } from './mainMap/useMainMapProviders';
 import { useNearbyDeparturesState } from './mainMap/useNearbyDeparturesState';
+import { usePassThroughFilter } from './mainMap/usePassThroughFilter';
 import { useSavedPlaces } from './mainMap/useSavedPlaces';
 import { useStopSheetState } from './mainMap/useStopSheetState';
 import { useWidgetDeepLink } from './mainMap/useWidgetDeepLink';
@@ -90,6 +92,14 @@ export function MainMapScreen(props: MainMapScreenProps) {
     preselectedDirectionId: mapState.preselectedDirectionId,
     nowProvider,
   });
+
+  const passThrough = usePassThroughFilter({
+    transitRepo,
+    selectedStop: mapState.selectedStop,
+    nowProvider,
+  });
+
+  const lineDetails = useLineDetails({ transitRepo, nowProvider });
 
   const nearby = useNearbyDeparturesState({
     transitRepo,
@@ -194,6 +204,8 @@ export function MainMapScreen(props: MainMapScreenProps) {
     previousOnboardingStep: onboarding.previousStep,
     completeOnboarding: onboarding.completeOnboarding,
     favoritesRepo,
+    isLineDetailsOpen: lineDetails.isOpen,
+    closeLineDetails: lineDetails.close,
     isAboutOpen,
     setAboutOpen,
     isAlightPickerOpen: alightAlert.isPickerOpen,
@@ -308,6 +320,7 @@ export function MainMapScreen(props: MainMapScreenProps) {
           onCloseSearch={actions.handleCloseSearch}
           onSelectResult={(res) => void actions.handleSelectSearchResult(res)}
           onOpenRoutePlanner={actions.handleOpenRoutePlanner}
+          onOpenLineDetails={(route, directionId) => lineDetails.open(route, directionId)}
           savedPlaces={savedPlaces.isEnabled ? savedPlaces.places : undefined}
           onSelectSavedPlace={(place) => void savedPlaces.goToPlace(place)}
           onEditSavedPlace={savedPlaces.openEditorForEdit}
@@ -343,6 +356,8 @@ export function MainMapScreen(props: MainMapScreenProps) {
         setAboutOpen={setAboutOpen}
         favoriteStopsList={bootstrap.favoriteStopsList}
         sheet={sheet}
+        passThrough={passThrough}
+        lineDetails={lineDetails}
         focus={focus}
         alightAlert={alightAlert}
         nearby={nearby}

@@ -14,6 +14,7 @@ interface ArrivalCardProps {
   testIdSuffix?: string;
   onToggleFavoriteRoute: (routeId: string) => void;
   onTrackBus: (arrival: Arrival) => void;
+  onOpenLineDetails?: (arrival: Arrival) => void;
 }
 
 function formatCountdown(etaSeconds: number): string {
@@ -30,6 +31,7 @@ export function ArrivalCard({
   testIdSuffix = '',
   onToggleFavoriteRoute,
   onTrackBus,
+  onOpenLineDetails,
 }: ArrivalCardProps) {
   const theme = useTheme();
   const font = useFontScale();
@@ -153,9 +155,21 @@ export function ArrivalCard({
         accessibilityRole="text"
         accessibilityLabel={spokenLabel}
       >
-        <View style={styles.lineBadge}>
-          <Text {...fs} style={styles.lineBadgeText}>{arrival.routeShortName}</Text>
-        </View>
+        {onOpenLineDetails ? (
+          <Pressable
+            testID={`line-details-open-${arrival.routeShortName}${testIdSuffix}`}
+            style={styles.lineBadge}
+            onPress={() => onOpenLineDetails(arrival)}
+            accessibilityRole="button"
+            accessibilityLabel={`Abrir ficha da linha ${arrival.routeShortName}`}
+          >
+            <Text {...fs} style={styles.lineBadgeText}>{arrival.routeShortName}</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.lineBadge}>
+            <Text {...fs} style={styles.lineBadgeText}>{arrival.routeShortName}</Text>
+          </View>
+        )}
 
         <View style={styles.infoCol}>
           <Text {...fs} style={styles.routeName} numberOfLines={font.lines(1)}>

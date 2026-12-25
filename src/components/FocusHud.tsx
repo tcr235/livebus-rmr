@@ -31,6 +31,7 @@ interface FocusHudProps {
   onChangeAlightStop?: () => void;
   onCancelAlightAlert?: () => void;
   onToggleKeepWidgetOnExit?: () => void;
+  onOpenLineDetails?: (selection: FocusSelection) => void;
   onExit: () => void;
 }
 
@@ -67,6 +68,7 @@ export function FocusHud({
   onChangeAlightStop,
   onCancelAlightAlert,
   onToggleKeepWidgetOnExit,
+  onOpenLineDetails,
   onExit,
 }: FocusHudProps) {
   const theme = useTheme();
@@ -306,9 +308,21 @@ export function FocusHud({
     >
       <View style={styles.topRow}>
         <View style={styles.lineGroup}>
-          <View style={styles.lineBadge} testID="focus-hud-line-badge">
-            <Text {...fs} style={styles.lineBadgeText}>{selection.routeShortName}</Text>
-          </View>
+          {onOpenLineDetails ? (
+            <Pressable
+              style={styles.lineBadge}
+              testID="focus-hud-line-badge"
+              accessibilityRole="button"
+              accessibilityLabel={`Abrir ficha da linha ${selection.routeShortName}`}
+              onPress={() => onOpenLineDetails(selection)}
+            >
+              <Text {...fs} style={styles.lineBadgeText}>{selection.routeShortName}</Text>
+            </Pressable>
+          ) : (
+            <View style={styles.lineBadge} testID="focus-hud-line-badge">
+              <Text {...fs} style={styles.lineBadgeText}>{selection.routeShortName}</Text>
+            </View>
+          )}
           <View style={styles.routeInfo}>
             <Text {...fs} style={styles.headsign} numberOfLines={font.lines(1)}>
               Sentido {selection.tripHeadsign}

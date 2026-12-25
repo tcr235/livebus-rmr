@@ -10,9 +10,11 @@ interface DayTypeChipsProps {
   testIdPrefix: string;
   value: DayType;
   onSelect: (dayType: DayType) => void;
+  /** Subconjunto de tipos exibidos (padrão: todos). */
+  options?: readonly DayType[];
 }
 
-export function DayTypeChips({ testIdPrefix, value, onSelect }: DayTypeChipsProps) {
+export function DayTypeChips({ testIdPrefix, value, onSelect, options = DAY_TYPES }: DayTypeChipsProps) {
   const theme = useTheme();
   const styles = useMemo(
     () =>
@@ -45,7 +47,7 @@ export function DayTypeChips({ testIdPrefix, value, onSelect }: DayTypeChipsProp
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.row}
     >
-      {DAY_TYPES.map((dayType) => {
+      {options.map((dayType) => {
         const selected = dayType === value;
         return (
           <Pressable

@@ -13,6 +13,8 @@ interface UseAndroidBackNavigationParams {
   previousOnboardingStep: () => void;
   completeOnboarding: (repo: FavoritesRepository) => Promise<void>;
   favoritesRepo: FavoritesRepository;
+  isLineDetailsOpen?: boolean;
+  closeLineDetails?: () => void;
   isAboutOpen: boolean;
   setAboutOpen: (open: boolean) => void;
   isAlightPickerOpen?: boolean;
@@ -49,6 +51,8 @@ export function useAndroidBackNavigation({
   previousOnboardingStep,
   completeOnboarding,
   favoritesRepo,
+  isLineDetailsOpen = false,
+  closeLineDetails,
   isAboutOpen,
   setAboutOpen,
   isAlightPickerOpen = false,
@@ -86,6 +90,10 @@ export function useAndroidBackNavigation({
         } else {
           void completeOnboarding(favoritesRepo);
         }
+        return true;
+      }
+      if (isLineDetailsOpen) {
+        closeLineDetails?.();
         return true;
       }
       if (isAboutOpen) {
@@ -149,6 +157,7 @@ export function useAndroidBackNavigation({
     clearRoutePreview,
     clearSelectedStop,
     closeNearby,
+    closeLineDetails,
     closeAlightPicker,
     closePlanner,
     completeOnboarding,
@@ -156,6 +165,7 @@ export function useAndroidBackNavigation({
     handleCloseSearch,
     isAboutOpen,
     isAlightPickerOpen,
+    isLineDetailsOpen,
     isDbReady,
     isFavoritesOpen,
     isLayersPanelOpen,

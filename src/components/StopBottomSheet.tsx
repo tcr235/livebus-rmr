@@ -22,6 +22,10 @@ import { DayTypeChips } from './schedule/DayTypeChips';
 import { FullScheduleGrid } from './schedule/FullScheduleGrid';
 import { triggerLightHaptic } from './mainMap/haptics';
 import { buildStopFeedbackUrl } from './stopSheet/stopFeedback';
+import {
+  StopPassThroughFilter,
+  type StopPassThroughFilterProps,
+} from './stopSheet/StopPassThroughFilter';
 
 export interface StopBottomSheetProps {
   stop: Stop | null;
@@ -47,6 +51,10 @@ export interface StopBottomSheetProps {
   onToggleFavoriteRoute: (routeId: string) => void;
   onTrackBus: (arrival: Arrival) => void;
   onClose: () => void;
+  /** Abre a Ficha da Linha (toque no código da linha). */
+  onOpenLineDetails?: (route: Pick<Route, 'routeId' | 'routeShortName' | 'routeLongName'>, directionId?: number) => void;
+  /** Filtro "Passa por..." (omitido = recurso oculto). */
+  passThrough?: Omit<StopPassThroughFilterProps, 'onOpenLineDetails'>;
 }
 
 export function StopBottomSheet({
@@ -73,6 +81,8 @@ export function StopBottomSheet({
   onToggleFavoriteRoute,
   onTrackBus,
   onClose,
+  onOpenLineDetails,
+  passThrough,
 }: StopBottomSheetProps) {
   const theme = useTheme();
   const sheetRef = useRef<BottomSheet>(null);
@@ -304,6 +314,7 @@ export function StopBottomSheet({
   const catLabel =
     stop.stopCategory === 'ti' ? 'TI' : stop.stopCategory === 'brt' ? 'BRT' : 'Parada';
 
+  const passThroughActive = passThrough?.destination != null;
   const activeRouteForSchedule =
     routes.find((r) => r.routeId === selectedRouteId) ?? routes[0] ?? null;
 
@@ -373,67 +384,103 @@ export function StopBottomSheet({
       </View>
 
       <BottomSheetScrollView contentContainerStyle={styles.bodyContent}>
-        <View style={styles.scheduleToggleRow}>
-          <Text style={styles.sectionTitle}>
-            {showFullSchedule && activeRouteForSchedule
-              ? `Grade completa · ${activeRouteForSchedule.routeShortName}`
-              : 'Próximas chegadas'}
-          </Text>
-
-          {activeRouteForSchedule ? (
-            <Pressable accessibilityRole="button"
-              testID="full-schedule-toggle"
-              style={styles.scheduleToggleBtn}
-              onPress={onToggleFullSchedule}
-            >
-              <CalendarClock
-                size={15}
-                color={showFullSchedule ? theme.accent.primaryText : theme.surface.textPrimary}
-              />
-              <Text style={styles.scheduleToggleText}>
-                {showFullSchedule ? 'Ver próximas' : 'Grade completa'}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {showFullSchedule && activeRouteForSchedule && onSelectScheduleDayType ? (
-          <DayTypeChips
-            testIdPrefix="schedule"
-            value={scheduleDayType}
-            onSelect={onSelectScheduleDayType}
+        {passThrough ? (
+          <StopPassThroughFilter
+            {...passThrough}
+            onOpenLineDetails={
+              onOpenLineDetails
+                ? (line) =>
+                    onOpenLineDetails(
+                      {
+                        routeId: line.routeId,
+                        routeShortName: line.routeShortName,
+                        routeLongName: line.routeLongName,
+                      },
+                      line.directionId
+                    )
+                : undefined
+            }
           />
         ) : null}
 
-        {isLoading ? (
-          <ActivityIndicator size="small" color={theme.accent.primary} />
-        ) : showFullSchedule ? (
-          <FullScheduleGrid entries={fullSchedule} dayType={scheduleDayType} />
-        ) : filteredArrivals.length === 0 ? (
-          <View style={styles.emptyBox} testID="arrivals-empty-state">
-            <Text style={styles.emptyText}>
-              Sem partidas previstas nos próximos 90 min para o filtro selecionado.
+        {passThroughActive ? null : (
+          <>
+          <View style={styles.scheduleToggleRow}>
+            <Text style={styles.sectionTitle}>
+              {showFullSchedule && activeRouteForSchedule
+                ? `Grade completa · ${activeRouteForSchedule.routeShortName}`
+                : 'Próximas chegadas'}
             </Text>
-          </View>
-        ) : (
-          (() => {
-            const seenByRoute = new Map<string, number>();
-            return filteredArrivals.map((arrival) => {
-              const count = seenByRoute.get(arrival.routeShortName) ?? 0;
-              seenByRoute.set(arrival.routeShortName, count + 1);
-              const suffix = count === 0 ? '' : `-${count}`;
-              return (
-                <ArrivalCard
-                  key={`${arrival.tripId}-${arrival.stopSequence}`}
-                  arrival={arrival}
-                  isFavoriteRoute={favoriteRouteIds.includes(arrival.routeId)}
-                  testIdSuffix={suffix}
-                  onToggleFavoriteRoute={onToggleFavoriteRoute}
-                  onTrackBus={onTrackBus}
+
+            {activeRouteForSchedule ? (
+              <Pressable accessibilityRole="button"
+                testID="full-schedule-toggle"
+                style={styles.scheduleToggleBtn}
+                onPress={onToggleFullSchedule}
+              >
+                <CalendarClock
+                  size={15}
+                  color={showFullSchedule ? theme.accent.primaryText : theme.surface.textPrimary}
                 />
-              );
-            });
-          })()
+                <Text style={styles.scheduleToggleText}>
+                  {showFullSchedule ? 'Ver próximas' : 'Grade completa'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {showFullSchedule && activeRouteForSchedule && onSelectScheduleDayType ? (
+            <DayTypeChips
+              testIdPrefix="schedule"
+              value={scheduleDayType}
+              onSelect={onSelectScheduleDayType}
+            />
+          ) : null}
+
+          {isLoading ? (
+            <ActivityIndicator size="small" color={theme.accent.primary} />
+          ) : showFullSchedule ? (
+            <FullScheduleGrid entries={fullSchedule} dayType={scheduleDayType} />
+          ) : filteredArrivals.length === 0 ? (
+            <View style={styles.emptyBox} testID="arrivals-empty-state">
+              <Text style={styles.emptyText}>
+                Sem partidas previstas nos próximos 90 min para o filtro selecionado.
+              </Text>
+            </View>
+          ) : (
+            (() => {
+              const seenByRoute = new Map<string, number>();
+              return filteredArrivals.map((arrival) => {
+                const count = seenByRoute.get(arrival.routeShortName) ?? 0;
+                seenByRoute.set(arrival.routeShortName, count + 1);
+                const suffix = count === 0 ? '' : `-${count}`;
+                return (
+                  <ArrivalCard
+                    key={`${arrival.tripId}-${arrival.stopSequence}`}
+                    arrival={arrival}
+                    isFavoriteRoute={favoriteRouteIds.includes(arrival.routeId)}
+                    testIdSuffix={suffix}
+                    onToggleFavoriteRoute={onToggleFavoriteRoute}
+                    onTrackBus={onTrackBus}
+                    onOpenLineDetails={
+                      onOpenLineDetails
+                        ? (a) =>
+                            onOpenLineDetails(
+                              {
+                                routeId: a.routeId,
+                                routeShortName: a.routeShortName,
+                                routeLongName: a.routeLongName,
+                              },
+                              a.directionId
+                            )
+                        : undefined
+                    }
+                  />
+                );
+              });
+            })()
+          )}
+          </>
         )}
 
         <View style={styles.feedbackFooter}>

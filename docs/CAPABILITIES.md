@@ -49,3 +49,4 @@ Inventário enxuto das funcionalidades já implementadas em Recife e Olinda (PE)
 - 2026-12-25: Widget de tela inicial Android com as próximas partidas das paradas e linhas favoritas (offline, WorkManager 15 min, selo Estimado · Tabela e deep link para a parada ou o Modo Foco)
 - 2026-12-25: Lugares salvos (Casa, Trabalho, Faculdade e outros até 5 endereços) no topo da busca, botão 'Me leve pra casa' com roteamento RAPTOR local e Android App Shortcuts via deep link.
 - 2026-12-25: Modo Acessível com TalkBack completo, escala de fonte até 200%, anúncios falados de chegada e lista alternativa de paradas
+- 2026-12-25: Ficha completa da linha com paradas, tempo acumulado e frequência por faixa horária/tipo de dia, além do filtro 'Passa por...' no sheet da parada (100% offline).
