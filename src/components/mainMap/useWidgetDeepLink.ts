@@ -22,6 +22,7 @@ interface UseWidgetDeepLinkParams {
   closeCompetingOverlays: () => void;
   trackArrivalAtStop: (stop: Stop, arrival: Arrival) => Promise<void>;
   onOpenWidgetConfig?: () => void;
+  onGoToSavedPlace?: (placeKind: 'home' | 'work') => void;
   onDeepLinkHandled?: () => void;
 }
 
@@ -41,6 +42,7 @@ export function useWidgetDeepLink({
   closeCompetingOverlays,
   trackArrivalAtStop,
   onOpenWidgetConfig,
+  onGoToSavedPlace,
   onDeepLinkHandled,
 }: UseWidgetDeepLinkParams): void {
   const lastHandledKeyRef = useRef<string | null>(null);
@@ -49,6 +51,12 @@ export function useWidgetDeepLink({
     async (target: WidgetDeepLinkTarget) => {
       if (target.kind === 'widget-config') {
         onOpenWidgetConfig?.();
+        onDeepLinkHandled?.();
+        return;
+      }
+
+      if (target.kind === 'saved-place') {
+        onGoToSavedPlace?.(target.placeKind);
         onDeepLinkHandled?.();
         return;
       }
@@ -87,6 +95,7 @@ export function useWidgetDeepLink({
       favoritesRepo,
       nowProvider,
       onDeepLinkHandled,
+      onGoToSavedPlace,
       onOpenWidgetConfig,
       selectStop,
       trackArrivalAtStop,

@@ -64,6 +64,7 @@ Os fluxos E2E estão em `.maestro/flows/`:
 4. `04-plan-route-and-filters.yaml`
 5. `05-pinpoint-and-categories.yaml`
 6. `09-home-widget-deep-link.yaml` (deep link `busaormr://` do widget → `StopBottomSheet` e `/widget-config`)
+7. `10-saved-place-go-home-shortcut.yaml` (deep link do atalho Android "Ir para Casa" → editor/planejador pré-preenchido)
 
 Para executar em um aparelho Android conectado via USB (ou emulador ativo) com build instalada (`com.livebusrmr.app`):
 ```bash

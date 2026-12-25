@@ -67,4 +67,8 @@ export type WidgetDeepLinkTarget =
     }
   | {
       kind: 'widget-config';
+    }
+  | {
+      kind: 'saved-place';
+      placeKind: 'home' | 'work';
     };

@@ -59,6 +59,11 @@ export function buildWidgetConfigDeepLink(): string {
   return `${WIDGET_DEEP_LINK_SCHEME}:///widget-config`;
 }
 
+export function buildSavedPlaceDeepLink(placeKind: 'home' | 'work'): string {
+  const params = new URLSearchParams({ action: 'go', place: placeKind });
+  return `${WIDGET_DEEP_LINK_SCHEME}:///?${params.toString()}`;
+}
+
 export function parseWidgetRouteParams(
   params: Record<string, string | string[] | undefined>
 ): WidgetDeepLinkTarget | null {
@@ -67,9 +72,14 @@ export function parseWidgetRouteParams(
   const routeId = firstParam(params.routeId);
   const tripId = firstParam(params.tripId);
   const directionId = parseDirectionId(firstParam(params.directionId));
+  const place = firstParam(params.place)?.toLowerCase();
 
   if (action === 'widget-config') {
     return { kind: 'widget-config' };
+  }
+
+  if (action === 'go' && (place === 'home' || place === 'work')) {
+    return { kind: 'saved-place', placeKind: place };
   }
 
   if (action === 'focus' && stopId && routeId) {
@@ -134,6 +144,9 @@ export function parseWidgetDeepLink(url: string): WidgetDeepLinkTarget | null {
 export function getWidgetDeepLinkKey(target: WidgetDeepLinkTarget): string {
   if (target.kind === 'widget-config') {
     return 'widget-config';
+  }
+  if (target.kind === 'saved-place') {
+    return `go:${target.placeKind}`;
   }
   if (target.kind === 'stop') {
     return `stop:${target.stopId}:${target.routeId ?? ''}:${target.directionId ?? ''}`;

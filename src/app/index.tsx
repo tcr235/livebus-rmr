@@ -17,6 +17,7 @@ export default function HomeScreen() {
     routeId?: string | string[];
     directionId?: string | string[];
     tripId?: string | string[];
+    place?: string | string[];
   }>();
   const [repos, setRepos] = useState<AppRepositories | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +54,7 @@ export default function HomeScreen() {
       routeId: undefined,
       directionId: undefined,
       tripId: undefined,
+      place: undefined,
     });
   }, [router]);
 
@@ -79,6 +81,7 @@ export default function HomeScreen() {
     <MainMapScreen
       transitRepo={repos.transitRepo}
       favoritesRepo={repos.favoritesRepo}
+      savedPlacesRepo={repos.savedPlacesRepo}
       deepLinkTarget={deepLinkTarget}
       onDeepLinkHandled={handleDeepLinkHandled}
       onOpenWidgetConfig={handleOpenWidgetConfig}

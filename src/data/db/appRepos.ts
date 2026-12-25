@@ -1,10 +1,12 @@
 import { openExpoTransitExecutor, openExpoUserExecutor } from './expoSqliteAdapter';
 import { FavoritesRepository } from './favoritesRepository';
+import { SavedPlacesRepository } from './savedPlacesRepository';
 import { TransitRepository } from './transitRepository';
 
 export interface AppRepositories {
   transitRepo: TransitRepository;
   favoritesRepo: FavoritesRepository;
+  savedPlacesRepo: SavedPlacesRepository;
 }
 
 let cachedPromise: Promise<AppRepositories> | null = null;
@@ -25,6 +27,7 @@ export function getAppRepositories(): Promise<AppRepositories> {
       return {
         transitRepo: new TransitRepository(transitDb),
         favoritesRepo,
+        savedPlacesRepo: new SavedPlacesRepository(userDb),
       };
     })().catch((err) => {
       cachedPromise = null;

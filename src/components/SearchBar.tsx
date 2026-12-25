@@ -3,8 +3,11 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { ArrowLeft, Bus, CornerUpRight, MapPin, Search, X } from 'lucide-react-native';
 
 import type { SearchResult } from '@/domain/models/transit';
+import type { SavedPlace, SavedPlaceKind } from '@/domain/savedPlaces/savedPlaces';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
+
+import { SavedPlacesSection } from './SavedPlacesSection';
 
 export interface SearchBarHandle {
   blur: () => void;
@@ -21,6 +24,10 @@ interface SearchBarProps {
   onCloseSearch: () => void;
   onSelectResult: (result: SearchResult) => void;
   onOpenRoutePlanner?: () => void;
+  savedPlaces?: readonly SavedPlace[];
+  onSelectSavedPlace?: (place: SavedPlace) => void;
+  onEditSavedPlace?: (place: SavedPlace) => void;
+  onAddSavedPlace?: (kind: SavedPlaceKind) => void;
 }
 
 export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(function SearchBar(
@@ -35,6 +42,10 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
     onCloseSearch,
     onSelectResult,
     onOpenRoutePlanner,
+    savedPlaces,
+    onSelectSavedPlace,
+    onEditSavedPlace,
+    onAddSavedPlace,
   },
   ref
 ) {
@@ -261,6 +272,19 @@ export const SearchBar = React.forwardRef<SearchBarHandle, SearchBarProps>(funct
             </Pressable>
           ) : null}
         </View>
+
+        {isOpen && query.length === 0 && savedPlaces && onSelectSavedPlace && onEditSavedPlace && onAddSavedPlace ? (
+          <SavedPlacesSection
+            places={savedPlaces}
+            onSelectPlace={(place) => {
+              inputRef.current?.blur();
+              Keyboard.dismiss();
+              onSelectSavedPlace(place);
+            }}
+            onEditPlace={onEditSavedPlace}
+            onAddPlace={onAddSavedPlace}
+          />
+        ) : null}
 
         {isOpen && results.length > 0 ? (
           <ScrollView
