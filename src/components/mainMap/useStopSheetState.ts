@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import type { DayType } from '@/domain/gtfs/dayType';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { Arrival, Route, ScheduleEntry, Stop } from '@/domain/models/transit';
 
@@ -38,6 +39,10 @@ export function useStopSheetState({
     directionId: null,
     showFullSchedule: false,
   });
+  const [scheduleDay, setScheduleDay] = useState<{ key: string; dayType: DayType }>({
+    key: '',
+    dayType: 'today',
+  });
 
   const selectedRouteId =
     sheetFilters.key === stopSelectionKey ? sheetFilters.routeId : preselectedRouteId;
@@ -45,6 +50,9 @@ export function useStopSheetState({
     sheetFilters.key === stopSelectionKey ? sheetFilters.directionId : preselectedDirectionId;
   const showFullSchedule =
     sheetFilters.key === stopSelectionKey ? sheetFilters.showFullSchedule : false;
+
+  const scheduleDayType: DayType =
+    scheduleDay.key === stopSelectionKey ? scheduleDay.dayType : 'today';
 
   // Carrega linhas e chegadas da parada selecionada (respeitando filtro opcional de sentido)
   useEffect(() => {
@@ -92,7 +100,8 @@ export function useStopSheetState({
         selectedStop.stopId,
         targetRoute.routeId,
         nowProvider(),
-        typeof selectedDirectionId === 'number' ? selectedDirectionId : undefined
+        typeof selectedDirectionId === 'number' ? selectedDirectionId : undefined,
+        scheduleDayType
       );
       if (!cancelled) {
         setFullSchedule(entries);
@@ -104,6 +113,7 @@ export function useStopSheetState({
     };
   }, [
     nowProvider,
+    scheduleDayType,
     selectedDirectionId,
     selectedRouteId,
     selectedStop,
@@ -142,7 +152,17 @@ export function useStopSheetState({
     });
   }, [selectedDirectionId, selectedRouteId, showFullSchedule, stopSelectionKey]);
 
+  const handleSelectScheduleDayType = useCallback(
+    (dayType: DayType) => {
+      triggerLightHaptic();
+      setScheduleDay({ key: stopSelectionKey, dayType });
+    },
+    [stopSelectionKey]
+  );
+
   return {
+    scheduleDayType,
+    handleSelectScheduleDayType,
     stopRoutes,
     arrivals,
     fullSchedule,

@@ -3,10 +3,14 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { Crosshair, Footprints, Info, MapPin, Navigation, TicketCheck, X } from 'lucide-react-native';
 
 import type { GeocodingPlace } from '@/data/geocoding/types';
+import type { DayType } from '@/domain/gtfs/dayType';
+import type { PlanTimeMode, PlanTimeSpec } from '@/domain/routing/planTimeSpec';
 import type { RouteEndpoint } from '@/domain/routing/types';
 import { WALK_DISTANCE_OPTIONS_KM } from '@/store/routePlannerStore';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
+
+import { PlannerTimeSelector } from './schedule/PlannerTimeSelector';
 
 interface RoutePlannerPanelProps {
   topInset: number;
@@ -18,6 +22,7 @@ interface RoutePlannerPanelProps {
   suggestions: GeocodingPlace[];
   maxWalkKm: number | null;
   onlySingleFare: boolean;
+  timeSpec: PlanTimeSpec;
   onChangeOriginText: (text: string) => void;
   onChangeDestinationText: (text: string) => void;
   onFocusField: (field: 'origin' | 'destination') => void;
@@ -26,6 +31,9 @@ interface RoutePlannerPanelProps {
   onUseCurrentLocation: () => void;
   onSelectMaxWalkKm: (km: number | null) => void;
   onToggleOnlySingleFare: () => void;
+  onSelectTimeMode: (mode: PlanTimeMode) => void;
+  onSelectDayType: (dayType: DayType) => void;
+  onStepTime: (deltaSteps: number) => void;
   onClose: () => void;
 }
 
@@ -41,6 +49,7 @@ export function RoutePlannerPanel({
   suggestions,
   maxWalkKm,
   onlySingleFare,
+  timeSpec,
   onChangeOriginText,
   onChangeDestinationText,
   onFocusField,
@@ -49,6 +58,9 @@ export function RoutePlannerPanel({
   onUseCurrentLocation,
   onSelectMaxWalkKm,
   onToggleOnlySingleFare,
+  onSelectTimeMode,
+  onSelectDayType,
+  onStepTime,
   onClose,
 }: RoutePlannerPanelProps) {
   const theme = useTheme();
@@ -352,6 +364,13 @@ export function RoutePlannerPanel({
             <MapPin size={16} color={theme.accent.primary} />
           </Pressable>
         </View>
+
+        <PlannerTimeSelector
+          timeSpec={timeSpec}
+          onSelectMode={onSelectTimeMode}
+          onSelectDayType={onSelectDayType}
+          onStepTime={onStepTime}
+        />
 
         <View style={styles.filterSection}>
           <View style={styles.filterLabelRow}>

@@ -264,6 +264,8 @@ export function MainMapOverlays({
         selectedRouteId={sheet.selectedRouteId}
         onlyFavorites={sheet.onlyFavorites}
         showFullSchedule={sheet.showFullSchedule}
+        scheduleDayType={sheet.scheduleDayType}
+        onSelectScheduleDayType={sheet.handleSelectScheduleDayType}
         onSelectRoute={sheet.handleSelectRoute}
         onToggleOnlyFavorites={sheet.handleToggleOnlyFavorites}
         onToggleFullSchedule={sheet.handleToggleFullSchedule}

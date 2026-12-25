@@ -1,8 +1,16 @@
 import { create } from 'zustand';
 
+import type { DayType } from '@/domain/gtfs/dayType';
 import type { BikeStation } from '@/domain/models/micromobility';
 import { planMultimodalBikeRoutes } from '@/domain/routing/multimodalBikeRouter';
-import { planTransitRoutes } from '@/domain/routing/raptor';
+import {
+  DEFAULT_PLAN_TIME_SPEC,
+  type PlanTimeMode,
+  type PlanTimeSpec,
+  planTransitRoutesForTimeSpec,
+  roundUpToStep,
+  stepSecondsOfDay,
+} from '@/domain/routing/planTimeSpec';
 import type {
   PlannedItinerary,
   RouteEndpoint,
@@ -20,6 +28,7 @@ export interface RoutePlannerState {
   pickingField: RoutePickerField | null;
   maxWalkKm: number | null;
   onlySingleFare: boolean;
+  timeSpec: PlanTimeSpec;
   itineraries: PlannedItinerary[];
   selectedItinerary: PlannedItinerary | null;
   isPlanning: boolean;
@@ -36,6 +45,9 @@ export interface RoutePlannerState {
   confirmPickedPoint: (endpoint: RouteEndpoint) => void;
   setMaxWalkKm: (km: number | null) => void;
   toggleOnlySingleFare: () => void;
+  setTimeMode: (mode: PlanTimeMode, nowSecondsOfDay?: number) => void;
+  setDayType: (dayType: DayType) => void;
+  stepTime: (deltaSteps: number) => void;
   selectItinerary: (itinerary: PlannedItinerary | null) => void;
   updateSelectedItinerary: (itinerary: PlannedItinerary) => void;
   calculateRoutes: (
@@ -53,6 +65,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
   pickingField: null,
   maxWalkKm: null,
   onlySingleFare: false,
+  timeSpec: DEFAULT_PLAN_TIME_SPEC,
   itineraries: [],
   selectedItinerary: null,
   isPlanning: false,
@@ -75,6 +88,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
       selectedItinerary: null,
       itineraries: [],
       destination: null,
+      timeSpec: DEFAULT_PLAN_TIME_SPEC,
       hasSearched: false,
       isPlanning: false,
       error: null,
@@ -123,6 +137,33 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
   toggleOnlySingleFare: () =>
     set((state) => ({ onlySingleFare: !state.onlySingleFare, selectedItinerary: null })),
 
+  setTimeMode: (mode, nowSecondsOfDay) =>
+    set((state) => {
+      const startFromNow = state.timeSpec.mode === 'now' && nowSecondsOfDay !== undefined;
+      return {
+        timeSpec: {
+          ...state.timeSpec,
+          mode,
+          secondsOfDay: startFromNow
+            ? roundUpToStep(nowSecondsOfDay)
+            : state.timeSpec.secondsOfDay,
+        },
+        selectedItinerary: null,
+      };
+    }),
+
+  setDayType: (dayType) =>
+    set((state) => ({ timeSpec: { ...state.timeSpec, dayType }, selectedItinerary: null })),
+
+  stepTime: (deltaSteps) =>
+    set((state) => ({
+      timeSpec: {
+        ...state.timeSpec,
+        secondsOfDay: stepSecondsOfDay(state.timeSpec.secondsOfDay, deltaSteps),
+      },
+      selectedItinerary: null,
+    })),
+
   selectItinerary: (itinerary) => set({ selectedItinerary: itinerary }),
 
   updateSelectedItinerary: (itinerary) =>
@@ -139,7 +180,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
     }),
 
   calculateRoutes: async (dataSource, now, bikeStations = []) => {
-    const { origin, destination, maxWalkKm, onlySingleFare } = get();
+    const { origin, destination, maxWalkKm, onlySingleFare, timeSpec } = get();
     if (!origin || !destination) {
       return;
     }
@@ -158,8 +199,9 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
         maxResults: 10,
       };
       const [busItineraries, bikeItineraries] = await Promise.all([
-        planTransitRoutes(request, dataSource),
-        bikeStations.length >= 2
+        planTransitRoutesForTimeSpec(request, dataSource, timeSpec),
+        // Disponibilidade de bicicletas é tempo real: só faz sentido para "Sair agora".
+        timeSpec.mode === 'now' && bikeStations.length >= 2
           ? planMultimodalBikeRoutes({
               request,
               dataSource,
@@ -199,6 +241,7 @@ export const useRoutePlannerStore = create<RoutePlannerState>((set, get) => ({
       pickingField: null,
       maxWalkKm: null,
       onlySingleFare: false,
+      timeSpec: DEFAULT_PLAN_TIME_SPEC,
       itineraries: [],
       selectedItinerary: null,
       isPlanning: false,

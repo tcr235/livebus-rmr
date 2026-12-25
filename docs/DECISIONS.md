@@ -168,3 +168,11 @@ Este documento registra decisões arquiteturais e trade-offs tomados de forma pr
 
 
 
+
+## 21. Planejamento por Horário Futuro, Tipo de Dia e Selo "Último ônibus" (T12)
+- **Tipo de dia → data real (`src/domain/gtfs/dayType.ts`):** "Hoje", "Dia útil", "Sábado" e "Domingo" resolvem a próxima data correspondente (incluindo hoje) em `America/Recife`, e o `service_id` é obtido pelo mesmo `resolveActiveServiceIds` (`calendar` + `calendar_dates`), preservando feriados (ex.: 25/12 usando serviço de domingo). O instante de referência é montado com UTC-3 fixo (sem horário de verão) e aceita segundos `>= 86400`/negativos.
+- **"Sair às" reaproveita o RAPTOR sem alterá-lo (`src/domain/routing/planTimeSpec.ts`):** o horário escolhido vira o `now` sintético de `planTransitRoutes`, mantendo contextos pós-meia-noite e o aviso `Horário programado · …` no resultado.
+- **"Chegar até" por janelas retroativas:** o planejador é executado em 4 antecedências paralelas (`20/45/90/150 min` antes do alvo), os itinerários são normalizados para o referencial do dia-alvo (descontando carryover `>= 24:00:00` e diferença de dias), filtrados por `chegada <= alvo`, deduplicados por `tripId@boardSeconds` e ordenados pela saída mais tardia. Fallback de "próximo turno" é descartado nesse modo. Trade-off: 4 execuções em vez de uma busca reversa dedicada, evitando reescrever o motor.
+- **Bicicleta compartilhada só em "Sair agora":** a disponibilidade de estações é tempo real; planos futuros mostram apenas ônibus.
+- **Seletor de horário sem dependência nativa:** stepper de 15 min (`planner-time-decrement/increment`) + chips de modo (`planner-time-mode-*`) e de dia (`planner-day-chip-*`), partindo do horário atual arredondado para cima. "Sair às" em horário já passado hoje não é bloqueado.
+- **Último ônibus (`src/domain/schedule/lastDeparture.ts`):** maior `arrivalSeconds` por `directionId` na grade do dia de serviço, logo viagens `>= 24:00:00` vencem as de `23:xx`; o selo exibe `Último ônibus` ou `Último · madrugada`. `getFullDayScheduleForStopLine` ganhou o parâmetro opcional `dayType` e só marca `isPast` para "Hoje".
