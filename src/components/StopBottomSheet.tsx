@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Linking,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -11,6 +10,7 @@ import {
 import BottomSheet, { BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import { CalendarClock, Flag, Star, X } from 'lucide-react-native';
 
+import type { DayType } from '@/domain/gtfs/dayType';
 import type { Arrival, Route, ScheduleEntry, Stop } from '@/domain/models/transit';
 import { radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
@@ -18,6 +18,8 @@ import { useTheme } from '@/theme/useTheme';
 import { resolveAppMetadata } from './about/aboutData';
 import { ArrivalCard } from './ArrivalCard';
 import { LineFilterChips } from './LineFilterChips';
+import { DayTypeChips } from './schedule/DayTypeChips';
+import { FullScheduleGrid } from './schedule/FullScheduleGrid';
 import { triggerLightHaptic } from './mainMap/haptics';
 import { buildStopFeedbackUrl } from './stopSheet/stopFeedback';
 
@@ -33,12 +35,14 @@ export interface StopBottomSheetProps {
   selectedRouteId: string | null;
   onlyFavorites: boolean;
   showFullSchedule: boolean;
+  scheduleDayType?: DayType;
   dbVersion?: string;
   feedbackUrl?: string;
   onOpenUrl?: (url: string) => void | Promise<void>;
   onSelectRoute: (routeId: string | null) => void;
   onToggleOnlyFavorites: () => void;
   onToggleFullSchedule: () => void;
+  onSelectScheduleDayType?: (dayType: DayType) => void;
   onToggleFavoriteStop: (stopId: string) => void;
   onToggleFavoriteRoute: (routeId: string) => void;
   onTrackBus: (arrival: Arrival) => void;
@@ -57,12 +61,14 @@ export function StopBottomSheet({
   selectedRouteId,
   onlyFavorites,
   showFullSchedule,
+  scheduleDayType = 'today',
   dbVersion: dbVersionOverride,
   feedbackUrl,
   onOpenUrl,
   onSelectRoute,
   onToggleOnlyFavorites,
   onToggleFullSchedule,
+  onSelectScheduleDayType,
   onToggleFavoriteStop,
   onToggleFavoriteRoute,
   onTrackBus,
@@ -226,31 +232,6 @@ export function StopBottomSheet({
           fontSize: typography.sizes.body,
           color: theme.surface.textSecondary,
           textAlign: 'center',
-        },
-        gridContainer: {
-          flexDirection: 'row',
-          flexWrap: 'wrap',
-          gap: spacing.sm,
-        },
-        timeCell: {
-          paddingHorizontal: spacing.md,
-          paddingVertical: spacing.sm,
-          borderRadius: radii.sm,
-          borderWidth: 1,
-          borderColor: theme.surface.border,
-          backgroundColor: theme.surface.card,
-          minWidth: 74,
-          alignItems: 'center',
-        },
-        timeCellPast: {
-          opacity: 0.45,
-          backgroundColor: theme.surface.subtle,
-        },
-        timeText: {
-          fontSize: typography.sizes.body,
-          fontWeight: '700',
-          color: theme.surface.textPrimary,
-          ...typography.tabularNums,
         },
         feedbackFooter: {
           marginTop: spacing.xs,
@@ -416,27 +397,18 @@ export function StopBottomSheet({
           ) : null}
         </View>
 
+        {showFullSchedule && activeRouteForSchedule && onSelectScheduleDayType ? (
+          <DayTypeChips
+            testIdPrefix="schedule"
+            value={scheduleDayType}
+            onSelect={onSelectScheduleDayType}
+          />
+        ) : null}
+
         {isLoading ? (
           <ActivityIndicator size="small" color={theme.accent.primary} />
         ) : showFullSchedule ? (
-          fullSchedule.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyText}>Nenhuma partida programada hoje para esta linha.</Text>
-            </View>
-          ) : (
-            <ScrollView horizontal={false} testID="full-schedule-grid">
-              <View style={styles.gridContainer}>
-                {fullSchedule.map((entry) => (
-                  <View
-                    key={`${entry.tripId}-${entry.arrivalSeconds}`}
-                    style={[styles.timeCell, entry.isPast && styles.timeCellPast]}
-                  >
-                    <Text style={styles.timeText}>{entry.scheduledTime}</Text>
-                  </View>
-                ))}
-              </View>
-            </ScrollView>
-          )
+          <FullScheduleGrid entries={fullSchedule} dayType={scheduleDayType} />
         ) : filteredArrivals.length === 0 ? (
           <View style={styles.emptyBox} testID="arrivals-empty-state">
             <Text style={styles.emptyText}>

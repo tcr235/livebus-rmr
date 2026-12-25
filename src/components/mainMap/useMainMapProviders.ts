@@ -30,6 +30,10 @@ import {
   defaultLocationWatchProvider,
   type LocationWatchProvider,
 } from '@/data/tracking/locationWatchProvider';
+import {
+  defaultFavoritesWidgetBridge,
+  type FavoritesWidgetBridge,
+} from '@/data/widget/widgetBridge';
 import { EstimatedTrackingProvider } from '@/domain/tracking/estimatedProvider';
 import { GtfsRtTrackingProvider } from '@/domain/tracking/gtfsRtProvider';
 import type { BusTrackingProvider } from '@/domain/tracking/types';
@@ -45,6 +49,7 @@ export interface MainMapProviderProps {
   scooterProvider?: ScooterProvider;
   liveTrackingBridge?: LiveTrackingBridge;
   locationWatchProvider?: LocationWatchProvider;
+  widgetBridge?: FavoritesWidgetBridge;
 }
 
 export interface ResolvedMainMapProviders {
@@ -57,6 +62,7 @@ export interface ResolvedMainMapProviders {
   scooterProvider: ScooterProvider;
   liveTrackingBridge: LiveTrackingBridge;
   locationWatchProvider: LocationWatchProvider;
+  widgetBridge: FavoritesWidgetBridge;
 }
 
 export function useMainMapProviders({
@@ -70,6 +76,7 @@ export function useMainMapProviders({
   scooterProvider: injectedScooterProvider,
   liveTrackingBridge: injectedLiveTrackingBridge,
   locationWatchProvider: injectedLocationWatchProvider,
+  widgetBridge: injectedWidgetBridge,
 }: MainMapProviderProps): ResolvedMainMapProviders {
   const trackingProvider = useMemo<BusTrackingProvider>(() => {
     if (injectedProvider) return injectedProvider;
@@ -118,6 +125,11 @@ export function useMainMapProviders({
     [injectedLocationWatchProvider]
   );
 
+  const widgetBridge = useMemo<FavoritesWidgetBridge>(
+    () => injectedWidgetBridge ?? defaultFavoritesWidgetBridge,
+    [injectedWidgetBridge]
+  );
+
   return {
     trackingProvider,
     routingDataSource,
@@ -128,5 +140,6 @@ export function useMainMapProviders({
     scooterProvider,
     liveTrackingBridge,
     locationWatchProvider,
+    widgetBridge,
   };
 }

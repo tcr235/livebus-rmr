@@ -1,4 +1,5 @@
 import { resolveActiveServiceIds } from '@/domain/gtfs/calendar';
+import { type DayType, resolveDayTypeDate } from '@/domain/gtfs/dayType';
 import { formatDirectionMetadata } from '@/domain/gtfs/directionLabel';
 import { formatSecondsToHHMM, getRecifeServiceContexts } from '@/domain/gtfs/time';
 import type {
@@ -620,14 +621,15 @@ export class TransitRepository {
     stopId: string,
     routeId: string,
     now: Date,
-    directionId?: number
+    directionId?: number,
+    dayType: DayType = 'today'
   ): Promise<ScheduleEntry[]> {
     const effectiveStopIds = await this.resolveEffectiveStopIds(stopId);
-    const contexts = getRecifeServiceContexts(now);
-    const primaryCtx = contexts[0]!;
+    const primaryCtx = getRecifeServiceContexts(now)[0]!;
+    const serviceDate = resolveDayTypeDate(dayType, now);
     const { calendars, calendarDates } = await this.loadCalendarData();
     const activeServices = Array.from(
-      resolveActiveServiceIds(primaryCtx.dateStr, primaryCtx.dayOfWeek, calendars, calendarDates)
+      resolveActiveServiceIds(serviceDate.dateStr, serviceDate.dayOfWeek, calendars, calendarDates)
     );
 
     if (activeServices.length === 0) {
@@ -674,7 +676,7 @@ export class TransitRepository {
       directionId: row.direction_id,
       arrivalSeconds: row.arrival_seconds,
       scheduledTime: formatSecondsToHHMM(row.arrival_seconds),
-      isPast: row.arrival_seconds < primaryCtx.effectiveSeconds,
+      isPast: dayType === 'today' && row.arrival_seconds < primaryCtx.effectiveSeconds,
     }));
   }
 

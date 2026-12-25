@@ -1,48 +1,62 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { MainMapScreen } from '@/components/MainMapScreen';
-import { openExpoTransitExecutor, openExpoUserExecutor } from '@/data/db/expoSqliteAdapter';
-import { FavoritesRepository } from '@/data/db/favoritesRepository';
-import { TransitRepository } from '@/data/db/transitRepository';
+import { type AppRepositories, getAppRepositories } from '@/data/db/appRepos';
+import { parseWidgetRouteParams } from '@/domain/widget/deepLinks';
 import { spacing, typography } from '@/theme/tokens';
 import { useTheme } from '@/theme/useTheme';
 
-interface ReposBundle {
-  transitRepo: TransitRepository;
-  favoritesRepo: FavoritesRepository;
-}
-
 export default function HomeScreen() {
   const theme = useTheme();
-  const [repos, setRepos] = useState<ReposBundle | null>(null);
+  const router = useRouter();
+  const params = useLocalSearchParams<{
+    action?: string | string[];
+    stopId?: string | string[];
+    routeId?: string | string[];
+    directionId?: string | string[];
+    tripId?: string | string[];
+    place?: string | string[];
+  }>();
+  const [repos, setRepos] = useState<AppRepositories | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
-    const init = async () => {
-      try {
-        const [transitDb, userDb] = await Promise.all([
-          openExpoTransitExecutor(),
-          openExpoUserExecutor(),
-        ]);
-        const favoritesRepo = new FavoritesRepository(userDb);
-        await favoritesRepo.initUserSchema();
-        if (!mounted) return;
-        setRepos({
-          transitRepo: new TransitRepository(transitDb),
-          favoritesRepo,
-        });
-      } catch (err) {
-        if (!mounted) return;
-        setError(err instanceof Error ? err.message : 'Erro ao inicializar SQLite local');
-      }
-    };
-    void init();
+    getAppRepositories()
+      .then((loaded) => {
+        if (mounted) setRepos(loaded);
+      })
+      .catch((err) => {
+        if (mounted) {
+          setError(err instanceof Error ? err.message : 'Erro ao inicializar SQLite local');
+        }
+      });
     return () => {
       mounted = false;
     };
   }, []);
+
+  const deepLinkTarget = useMemo(
+    () => parseWidgetRouteParams(params),
+    [params]
+  );
+
+  const handleOpenWidgetConfig = useCallback(() => {
+    router.push('/widget-config');
+  }, [router]);
+
+  const handleDeepLinkHandled = useCallback(() => {
+    router.setParams({
+      action: undefined,
+      stopId: undefined,
+      routeId: undefined,
+      directionId: undefined,
+      tripId: undefined,
+      place: undefined,
+    });
+  }, [router]);
 
   if (error) {
     return (
@@ -67,6 +81,10 @@ export default function HomeScreen() {
     <MainMapScreen
       transitRepo={repos.transitRepo}
       favoritesRepo={repos.favoritesRepo}
+      savedPlacesRepo={repos.savedPlacesRepo}
+      deepLinkTarget={deepLinkTarget}
+      onDeepLinkHandled={handleDeepLinkHandled}
+      onOpenWidgetConfig={handleOpenWidgetConfig}
     />
   );
 }

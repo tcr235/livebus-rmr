@@ -1,0 +1,42 @@
+appId: com.livebusrmr.app
+---
+# Atalho Android "Ir para Casa" (long-press no ícone) -> deep link busaormr:///?action=go&place=home
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- tapOn:
+    id: "onboarding-skip-button"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 45000
+# Sem Casa salva, o atalho abre o editor já com tipo "Casa"
+- openLink: "busaormr:///?action=go&place=home"
+- extendedWaitUntil:
+    visible:
+      id: "saved-place-editor"
+    timeout: 15000
+- tapOn:
+    id: "saved-place-use-gps"
+- extendedWaitUntil:
+    visible:
+      id: "saved-place-chosen-location"
+    timeout: 15000
+- tapOn:
+    id: "saved-place-save-button"
+- extendedWaitUntil:
+    visible:
+      id: "go-home-button"
+    timeout: 10000
+# Com Casa salva, o mesmo deep link abre o planejador já preenchido
+- openLink: "busaormr:///?action=go&place=home"
+- extendedWaitUntil:
+    visible:
+      id: "planner-destination-input"
+    timeout: 15000
+- assertVisible:
+    id: "planner-destination-input"
+    text: "Casa"

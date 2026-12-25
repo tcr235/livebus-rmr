@@ -1,0 +1,30 @@
+appId: com.livebusrmr.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "While using the app|Durante o uso do app|Allow|Permitir|Mentre usi l'app|Consenti|Solo questa volta"
+    optional: true
+- tapOn:
+    id: "onboarding-skip-button"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "search-input"
+    timeout: 45000
+- openLink: "busaormr:///?action=stop&stopId=TI_RIO_DOCE"
+- extendedWaitUntil:
+    visible:
+      id: "stop-sheet-title"
+    timeout: 15000
+- assertVisible:
+    id: "stop-sheet-title"
+    text: "TI Rio Doce"
+- openLink: "busaormr:///widget-config"
+- extendedWaitUntil:
+    visible:
+      id: "widget-config-save"
+    timeout: 15000
+- assertVisible:
+    id: "widget-preview-source-badge"
+    text: "Estimado · Tabela"

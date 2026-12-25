@@ -12,6 +12,7 @@ import {
   type WalkingRouteProvider,
 } from '@/data/routing/walkingRouteProvider';
 import { computeItineraryBounds } from '@/domain/geo/routeGeoJson';
+import { getRecifeDateTimeParts } from '@/domain/gtfs/time';
 import type { BikeStation } from '@/domain/models/micromobility';
 import type { BusLeg, PlannedItinerary, RouteEndpoint, RoutingDataSource } from '@/domain/routing/types';
 import { type RoutePickerField, useRoutePlannerStore } from '@/store/routePlannerStore';
@@ -67,6 +68,7 @@ function RoutePlannerOverlayContent({
     pickingField,
     maxWalkKm,
     onlySingleFare,
+    timeSpec,
     itineraries,
     selectedItinerary,
     isPlanning,
@@ -79,6 +81,9 @@ function RoutePlannerOverlayContent({
     confirmPickedPoint,
     setMaxWalkKm,
     toggleOnlySingleFare,
+    setTimeMode,
+    setDayType,
+    stepTime,
     selectItinerary,
     updateSelectedItinerary,
     calculateRoutes,
@@ -141,6 +146,7 @@ function RoutePlannerOverlayContent({
     nowProvider,
     onlySingleFare,
     origin,
+    timeSpec,
   ]);
 
   // Coordenadas ativas do pino no mapa (derivadas do centro atual após qualquer movimento)
@@ -420,6 +426,20 @@ function RoutePlannerOverlayContent({
           suggestions={suggestions}
           maxWalkKm={maxWalkKm}
           onlySingleFare={onlySingleFare}
+          timeSpec={timeSpec}
+          onSelectTimeMode={(mode) => {
+            triggerHaptic();
+            const parts = getRecifeDateTimeParts(nowProvider());
+            setTimeMode(mode, parts.secondsSinceMidnight);
+          }}
+          onSelectDayType={(dayType) => {
+            triggerHaptic();
+            setDayType(dayType);
+          }}
+          onStepTime={(delta) => {
+            triggerHaptic();
+            stepTime(delta);
+          }}
           onChangeOriginText={(txt) => {
             setOriginDraft({ baseLabel: resolvedOriginLabel, text: txt });
             setActiveField('origin');

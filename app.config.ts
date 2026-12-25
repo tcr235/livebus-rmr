@@ -43,6 +43,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
     '@maplibre/maplibre-react-native',
     './plugins/withLiveBusTracking',
+    './plugins/withFavoritesWidget',
+    './plugins/withAppShortcuts',
     './plugins/withAndroidHardening',
   ],
   extra: {

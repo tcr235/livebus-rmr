@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="favorites_widget_name">Próximas partidas (Favoritos)</string>
+    <string name="favorites_widget_description">Mostra offline as próximas 3 partidas de até 2 paradas ou linhas favoritas do Busão RMR.</string>
+    <string name="favorites_widget_source_badge">Estimado · Tabela</string>
+    <string name="favorites_widget_empty_stop">Sem partidas previstas nas próximas horas.</string>
+    <string name="favorites_widget_refresh">Atualizar horários</string>
+</resources>

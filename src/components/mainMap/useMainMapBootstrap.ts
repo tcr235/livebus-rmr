@@ -6,6 +6,10 @@ import { RMR_DEFAULT_CENTER } from '@/data/db/schema';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { BikePeProvider } from '@/data/micromobility/bikePeProvider';
 import type { ScooterProvider } from '@/data/micromobility/scooterProvider';
+import {
+  type FavoritesWidgetBridge,
+  syncFavoritesWidgetSilently,
+} from '@/data/widget/widgetBridge';
 import type { Stop } from '@/domain/models/transit';
 import type { RouteEndpoint } from '@/domain/routing/types';
 import { useFavoritesStore } from '@/store/favoritesStore';
@@ -20,8 +24,10 @@ interface UseMainMapBootstrapParams {
   favoritesRepo: FavoritesRepository;
   bikePeProvider: BikePeProvider;
   scooterProvider: ScooterProvider;
+  widgetBridge?: FavoritesWidgetBridge;
   favoriteStopIds: string[];
   userLocation: { lat: number; lon: number } | null;
+  nowProvider?: () => Date;
 }
 
 export function useMainMapBootstrap({
@@ -29,8 +35,10 @@ export function useMainMapBootstrap({
   favoritesRepo,
   bikePeProvider,
   scooterProvider,
+  widgetBridge,
   favoriteStopIds,
   userLocation,
+  nowProvider,
 }: UseMainMapBootstrapParams) {
   const [favoriteStopsList, setFavoriteStopsList] = useState<Stop[]>([]);
 
@@ -58,6 +66,14 @@ export function useMainMapBootstrap({
           loadOnboardingStatus(favoritesRepo),
         ]);
         if (!active) return;
+        if (widgetBridge) {
+          void syncFavoritesWidgetSilently(
+            transitRepo,
+            favoritesRepo,
+            widgetBridge,
+            nowProvider ? nowProvider() : new Date()
+          );
+        }
         const currentLayers = useMicromobilityStore.getState().layers;
         if (currentLayers.bikeStations) {
           void refreshBikeStations(bikePeProvider);
@@ -82,11 +98,13 @@ export function useMainMapBootstrap({
     loadLayerPreferences,
     loadOnboardingStatus,
     loadStops,
+    nowProvider,
     refreshBikeStations,
     refreshScooters,
     scooterProvider,
     setScooterConfigured,
     transitRepo,
+    widgetBridge,
   ]);
 
   // Solicita localização apenas em uso (nunca em segundo plano)

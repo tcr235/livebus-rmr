@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { MapPin, Star, X } from 'lucide-react-native';
+import { LayoutGrid, MapPin, Star, X } from 'lucide-react-native';
 
 import type { Stop } from '@/domain/models/transit';
 import { elevation, radii, spacing, touchTargetMin, typography } from '@/theme/tokens';
@@ -12,6 +12,7 @@ interface FavoritesPanelProps {
   favoriteRouteIds: string[];
   topInset: number;
   onSelectStop: (stop: Stop) => void;
+  onOpenWidgetConfig?: () => void;
   onClose: () => void;
 }
 
@@ -21,6 +22,7 @@ export function FavoritesPanel({
   favoriteRouteIds,
   topInset,
   onSelectStop,
+  onOpenWidgetConfig,
   onClose,
 }: FavoritesPanelProps) {
   const theme = useTheme();
@@ -84,6 +86,23 @@ export function FavoritesPanel({
           color: theme.surface.textSecondary,
           paddingVertical: spacing.sm,
         },
+        widgetBtn: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: touchTargetMin,
+          borderRadius: radii.md,
+          borderWidth: 1,
+          borderColor: theme.surface.border,
+          backgroundColor: theme.surface.subtle,
+          paddingHorizontal: spacing.md,
+          gap: spacing.xs,
+        },
+        widgetBtnText: {
+          fontSize: typography.sizes.body,
+          fontWeight: '700',
+          color: theme.accent.primary,
+        },
       }),
     [theme, topInset]
   );
@@ -136,6 +155,19 @@ export function FavoritesPanel({
           </Text>
         ) : null}
       </ScrollView>
+
+      {onOpenWidgetConfig ? (
+        <Pressable
+          testID="open-widget-config-button"
+          style={styles.widgetBtn}
+          onPress={onOpenWidgetConfig}
+          accessibilityRole="button"
+          accessibilityLabel="Configurar widget na tela inicial"
+        >
+          <LayoutGrid size={16} color={theme.accent.primary} />
+          <Text style={styles.widgetBtnText}>Configurar widget na tela inicial</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

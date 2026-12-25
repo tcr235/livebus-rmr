@@ -5,6 +5,10 @@ import type { FavoritesRepository } from '@/data/db/favoritesRepository';
 import type { TransitRepository } from '@/data/db/transitRepository';
 import type { BikePeProvider } from '@/data/micromobility/bikePeProvider';
 import type { ScooterProvider } from '@/data/micromobility/scooterProvider';
+import {
+  type FavoritesWidgetBridge,
+  syncFavoritesWidgetSilently,
+} from '@/data/widget/widgetBridge';
 import { computeBoundsFromPoints } from '@/domain/geo/routeGeoJson';
 import type { BikeStation, MapLayerVisibility } from '@/domain/models/micromobility';
 import type { BoundingBox, SearchResult, Stop } from '@/domain/models/transit';
@@ -23,6 +27,8 @@ interface UseMainMapActionsParams {
   favoritesRepo: FavoritesRepository;
   bikePeProvider: BikePeProvider;
   scooterProvider: ScooterProvider;
+  widgetBridge?: FavoritesWidgetBridge;
+  nowProvider?: () => Date;
   searchBarRef: RefObject<SearchBarHandle | null>;
   defaultPlannerOrigin: RouteEndpoint;
   stopTracking: () => void;
@@ -33,6 +39,8 @@ export function useMainMapActions({
   favoritesRepo,
   bikePeProvider,
   scooterProvider,
+  widgetBridge,
+  nowProvider,
   searchBarRef,
   defaultPlannerOrigin,
   stopTracking,
@@ -205,17 +213,35 @@ export function useMainMapActions({
   const handleToggleFavStop = useCallback(
     (stopId: string) => {
       triggerLightHaptic();
-      void toggleFavoriteStop(favoritesRepo, stopId);
+      void toggleFavoriteStop(favoritesRepo, stopId).then(() => {
+        if (widgetBridge) {
+          void syncFavoritesWidgetSilently(
+            transitRepo,
+            favoritesRepo,
+            widgetBridge,
+            nowProvider ? nowProvider() : new Date()
+          );
+        }
+      });
     },
-    [favoritesRepo, toggleFavoriteStop]
+    [favoritesRepo, nowProvider, toggleFavoriteStop, transitRepo, widgetBridge]
   );
 
   const handleToggleFavRoute = useCallback(
     (routeId: string) => {
       triggerLightHaptic();
-      void toggleFavoriteRoute(favoritesRepo, routeId);
+      void toggleFavoriteRoute(favoritesRepo, routeId).then(() => {
+        if (widgetBridge) {
+          void syncFavoritesWidgetSilently(
+            transitRepo,
+            favoritesRepo,
+            widgetBridge,
+            nowProvider ? nowProvider() : new Date()
+          );
+        }
+      });
     },
-    [favoritesRepo, toggleFavoriteRoute]
+    [favoritesRepo, nowProvider, toggleFavoriteRoute, transitRepo, widgetBridge]
   );
 
   const handleViewportChange = useCallback(

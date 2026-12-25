@@ -42,6 +42,7 @@ export interface MainMapOverlaysProps {
   alightAlert: ReturnType<typeof useAlightAlert>;
   nearby: ReturnType<typeof useNearbyDeparturesState>;
   actions: ReturnType<typeof useMainMapActions>;
+  onOpenWidgetConfig?: () => void;
   onCenterGps: () => void;
 }
 
@@ -57,6 +58,7 @@ export function MainMapOverlays({
   alightAlert,
   nearby,
   actions,
+  onOpenWidgetConfig,
   onCenterGps,
 }: MainMapOverlaysProps) {
   const theme = useTheme();
@@ -126,6 +128,15 @@ export function MainMapOverlays({
         favoriteRouteIds={favoriteRouteIds}
         topInset={topInset}
         onSelectStop={actions.handleSelectStop}
+        onOpenWidgetConfig={
+          onOpenWidgetConfig
+            ? () => {
+                triggerLightHaptic();
+                setFavoritesOpen(false);
+                onOpenWidgetConfig();
+              }
+            : undefined
+        }
         onClose={() => setFavoritesOpen(false)}
       />
 
@@ -264,6 +275,8 @@ export function MainMapOverlays({
         selectedRouteId={sheet.selectedRouteId}
         onlyFavorites={sheet.onlyFavorites}
         showFullSchedule={sheet.showFullSchedule}
+        scheduleDayType={sheet.scheduleDayType}
+        onSelectScheduleDayType={sheet.handleSelectScheduleDayType}
         onSelectRoute={sheet.handleSelectRoute}
         onToggleOnlyFavorites={sheet.handleToggleOnlyFavorites}
         onToggleFullSchedule={sheet.handleToggleFullSchedule}

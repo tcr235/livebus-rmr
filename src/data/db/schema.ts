@@ -113,4 +113,15 @@ CREATE TABLE IF NOT EXISTS user_preferences (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_saved_places (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('home', 'work', 'school', 'other')),
+  address TEXT,
+  lat REAL NOT NULL,
+  lon REAL NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `;

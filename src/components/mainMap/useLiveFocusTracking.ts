@@ -172,6 +172,28 @@ export function useLiveFocusTracking({
     [nowProvider, selectedStop, startTracking, trackingProvider, transitRepo]
   );
 
+  const handleTrackArrivalAtStop = useCallback(
+    async (stop: Stop, arrival: Arrival) => {
+      triggerLightHaptic();
+      await startTracking(
+        {
+          stop,
+          routeId: arrival.routeId,
+          routeShortName: arrival.routeShortName,
+          routeLongName: arrival.routeLongName,
+          tripHeadsign: arrival.tripHeadsign,
+          shapeId: arrival.shapeId,
+          directionId: arrival.directionId,
+          preferredTripId: arrival.tripId,
+        },
+        trackingProvider,
+        transitRepo,
+        nowProvider()
+      );
+    },
+    [nowProvider, startTracking, trackingProvider, transitRepo]
+  );
+
   const handleExitFocus = useCallback(() => {
     triggerLightHaptic();
     stopTracking();
@@ -242,6 +264,7 @@ export function useLiveFocusTracking({
     isInPipMode,
     stopTracking,
     handleTrackBus,
+    handleTrackArrivalAtStop,
     handleExitFocus,
     handleTrackItineraryBus,
     handleTrackNearbyDeparture,
