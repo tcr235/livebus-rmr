@@ -7,6 +7,7 @@ Legenda:
 
 ## Fila Priorizada
 
+- [ ] **T19 — Ajustes pós-PR #4:** corrija a T14
 - [x] **T09 — Ajustes pós-PR #2:** quero que o email do botão "Reportar problema..." seja "thiagoconterocha@gmail.com" pois ainda não temos email do busão rmr
 - [x] **T01**: Error Boundary global em `src/app/_layout.tsx` com tela de recuperação limpa (tokens de `src/theme/tokens.ts`, sem emojis, botão de tentar novamente) + testes RNTL.
 - [x] **T02**: Tela/modal "Sobre, Fontes de Dados e Aviso Legal" (aviso de app independente sem vínculo com Governo de PE/Grande Recife, link `granderecife.pe.gov.br`, atribuições ODbL do OpenStreetMap, OpenFreeMap, CityBikes/Bike PE e exibição de `extra.dbVersion`) + testes RNTL.
